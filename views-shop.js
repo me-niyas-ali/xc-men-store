@@ -1,49 +1,66 @@
 // ============================================================================
-// XC MEN Customer Storefront — Home, Catalog & Product Detail Views
-// Flipkart-inspired high-clarity shelves, filters, sticky PDP & reviews.
+// XC Men Customer Storefront — Home, Catalog & Product Detail Views
+// Matches user's minimalist monochrome studio UI mockup with live Firestore data.
 // Each colour is an independent product document (no colourway grouping).
 // ============================================================================
 
 import {
-  db, COLLECTIONS, collection, query, where, getDocs, addDoc, serverTimestamp, friendlyError
+  db, COLLECTIONS, collection, addDoc, serverTimestamp, friendlyError
 } from './firebase.js';
 import {
-  esc, safeUrl, icon, fmtDate, fmtNum, sortSizes, totalStockOf,
-  computeProductPricing, checkPincode, buildWhatsAppUrl, debounce
+  esc, safeUrl, icon, categoryIcon, fmtDate, sortSizes, totalStockOf,
+  computeProductPricing, checkPincode, buildWhatsAppUrl
 } from './utils.js';
 
-// ---------- Reusable Product Card ----------
-export function renderProductCard(p, app) {
+// ---------- Product Card (Exact Mockup Design) ----------
+export function renderProductCard(p, app, opts = {}) {
   const { state, fmtMoney } = app;
   const img = safeUrl((p.images || [])[0] || '');
   const pricing = computeProductPricing(p, state.marketing);
   const stock = totalStockOf(p);
   const wished = app.isWishlisted(p.id);
   const rev = app.getProductRating(p.id);
+  const isFlash = opts.mode === 'flash' || Boolean(pricing.flashName);
+
+  // Bottom-left pill inside image
+  let bottomPill = '';
+  if (stock <= 0) {
+    bottomPill = `<span class="card-pill-bottom urgent">Out of stock</span>`;
+  } else if (opts.mode === 'flash') {
+    if (stock <= 5) bottomPill = `<span class="card-pill-bottom urgent">Only ${stock} left</span>`;
+    else bottomPill = `<span class="card-pill-bottom">Selling fast</span>`;
+  } else if (opts.mode === 'best' && rev.count) {
+    bottomPill = `<span class="card-pill-bottom"><span class="material-symbols-outlined star-ico">star</span><span>${rev.avg.toFixed(1)} (${rev.count})</span></span>`;
+  } else if (p.featured) {
+    bottomPill = `<span class="card-pill-bottom">Best Seller</span>`;
+  } else if (opts.mode === 'new') {
+    bottomPill = `<span class="card-pill-bottom">New In</span>`;
+  } else if (rev.count) {
+    bottomPill = `<span class="card-pill-bottom"><span class="material-symbols-outlined star-ico">star</span><span>${rev.avg.toFixed(1)} (${rev.count})</span></span>`;
+  }
 
   return `
     <article class="prod-card" data-pid="${esc(p.id)}">
-      <button type="button" class="wish-fab ${wished ? 'active' : ''}" data-wish="${esc(p.id)}" aria-label="${wished ? 'Remove from wishlist' : 'Add to wishlist'}">
-        ${icon('heart', 16, wished)}
-      </button>
-      ${pricing.flashName ? `<span class="deal-tag">${esc(pricing.flashName)}</span>` : ''}
-      <a href="#product/${esc(p.id)}" class="prod-card-media">
+      <a href="#product/${esc(p.id)}" class="prod-media">
         ${img ? `<img src="${esc(img)}" alt="${esc(p.title)}" loading="lazy" />` : `<span class="prod-ph">NO IMAGE</span>`}
-        ${stock <= 0 ? `<span class="oos-tag">OUT OF STOCK</span>` : ''}
+        ${pricing.discountPct > 0 && isFlash ? `<span class="card-pill-top">-${pricing.discountPct}%</span>` : ''}
+        ${bottomPill}
       </a>
-      <a href="#product/${esc(p.id)}" class="prod-card-body">
-        <div class="prod-brand truncate">${esc(p.brandName || p.categoryName || app.storeName())}</div>
-        <div class="prod-title clamp-2" title="${esc(p.title)}">${esc(p.title)}</div>
-        <div class="prod-meta-row">
-          ${rev.count ? `<span class="rating-pill">${rev.avg.toFixed(1)} ${icon('star', 11)}</span><span>(${rev.count})</span>` : `<span class="style-code-badge">${esc((p.styleCode || 'XC').toUpperCase())}</span>`}
-          <span class="truncate"><span class="swatch-dot" style="background:${esc(p.colourHex || '#141619')}"></span>${esc(p.colour || 'Standard')}</span>
-        </div>
-        <div class="prod-price-row">
-          <span class="price-val">${esc(fmtMoney(pricing.price))}</span>
-          ${pricing.originalPrice > pricing.price ? `<span class="price-mrp">${esc(fmtMoney(pricing.originalPrice))}</span>` : ''}
-          ${pricing.discountPct > 0 ? `<span class="price-off">${pricing.discountPct}% off</span>` : ''}
-        </div>
-      </a>
+      <button type="button" class="card-wish-btn ${wished ? 'active' : ''}" data-wish="${esc(p.id)}" aria-label="${wished ? 'Remove from wishlist' : 'Add to wishlist'}">
+        ${icon('heart', 18, wished)}
+      </button>
+      <div class="prod-card-foot">
+        <a href="#product/${esc(p.id)}" class="prod-info">
+          <div class="prod-title" title="${esc(p.title)}">${esc(p.title)}</div>
+          <div class="prod-price-line">
+            <span class="price-val ${isFlash ? 'sale' : ''}">${esc(fmtMoney(pricing.price))}</span>
+            ${pricing.originalPrice > pricing.price ? `<span class="price-mrp">${esc(fmtMoney(pricing.originalPrice))}</span>` : ''}
+          </div>
+        </a>
+        <button type="button" class="quick-add-btn" data-qadd="${esc(p.id)}" aria-label="Quick add ${esc(p.title)}" ${stock <= 0 ? 'disabled' : ''}>
+          ${icon('add', 20)}
+        </button>
+      </div>
     </article>`;
 }
 
@@ -55,155 +72,351 @@ export function bindProductCardActions(container, app) {
       await app.toggleWishlist(btn.dataset.wish, btn);
     });
   });
+  container.querySelectorAll('[data-qadd]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      app.openQuickAddModal(btn.dataset.qadd);
+    });
+  });
 }
 
-// ---------- Home View ----------
+// ---------- Carousel & Strip Timers Cleanup ----------
+let heroTimer = null;
+let flashTimer = null;
+function clearHomeTimers() {
+  if (heroTimer) { clearInterval(heroTimer); heroTimer = null; }
+  if (flashTimer) { clearInterval(flashTimer); flashTimer = null; }
+}
+
+// ---------- Home View (Exact Mockup Structure) ----------
 export async function renderHome(root, { app }) {
+  clearHomeTimers();
   const { state, fmtMoney } = app;
-  const hp = state.homepage;
-  const store = state.store;
-  const products = state.products;
-  const categories = state.categories;
-  const hero = hp.hero || {};
-  const heroImg = safeUrl(hero.imageUrl || '');
+  const hp = state.homepage || {};
+  const store = state.store || {};
+  const products = state.products || [];
+  const categories = state.categories || [];
   const freeAt = Number(store.freeShippingThreshold ?? 1499);
   const retDays = Number(store.returnWindowDays ?? 7);
 
-  // Flash sale products
+  // Build Hero Slides from settings/homepage.hero + active banners
+  const fallbackProd = products.find(p => p.featured && (p.images || []).length) || products.find(p => (p.images || []).length) || products[0] || null;
+  const slides = [];
+  const hero = hp.hero || {};
+  if (hero.active !== false) {
+    slides.push({
+      badge: hero.eyebrow || 'New In',
+      tag: 'XC STUDIO',
+      headline: hero.headline || 'Essentials Built For Everyday',
+      subheadline: hero.subheadline || 'Refined menswear crafted for comfort and durability.',
+      imageUrl: safeUrl(hero.imageUrl || '') || safeUrl((fallbackProd?.images || [])[0] || ''),
+      ctaText: hero.ctaText || 'Shop Now',
+      ctaUrl: safeUrl(hero.ctaUrl || '#catalog') || '#catalog',
+      featuredProd: fallbackProd
+    });
+  }
+  (hp.banners || []).filter(b => b.active !== false).forEach((b, idx) => {
+    const refProd = products[(idx + 1) % Math.max(1, products.length)] || fallbackProd;
+    slides.push({
+      badge: 'Featured',
+      tag: `DROP 0${idx + 1}`,
+      headline: b.heading || 'Season Edit',
+      subheadline: b.description || 'Explore curated picks for everyday wear.',
+      imageUrl: safeUrl(b.imageUrl || '') || safeUrl((refProd?.images || [])[0] || ''),
+      ctaText: b.ctaText || 'Explore',
+      ctaUrl: safeUrl(b.ctaUrl || '#catalog') || '#catalog',
+      featuredProd: refProd
+    });
+  });
+
+  // Flash Sale products & live countdown
   const today = new Date().toISOString().slice(0, 10);
-  const activeFlash = (state.marketing?.flashSales || []).filter(fs => {
+  const activeFlashDeals = (state.marketing?.flashSales || []).filter(fs => {
     if (!fs || fs.active === false) return false;
     if (fs.startDate && fs.startDate > today) return false;
     if (fs.endDate && fs.endDate < today) return false;
     return true;
   });
-  const flashProducts = activeFlash.length
+  const flashItems = activeFlashDeals.length
     ? products.filter(p => computeProductPricing(p, state.marketing).flashName).slice(0, 10)
     : [];
+  const flashEndIso = activeFlashDeals.map(f => f.endDate).filter(Boolean).sort()[0] || '';
 
-  // Curated collection helper
+  // Collections helper
   const pickSection = (key, fallbackList) => {
     const tokens = (state.marketing?.collections?.[key] || []).map(v => String(v || '').toUpperCase());
     if (tokens.length) {
-      const matched = products.filter(p => tokens.includes(String(p.styleCode || '').toUpperCase()) || tokens.includes(String(p.id).toUpperCase()));
-      if (matched.length) return matched;
+      const hit = products.filter(p => tokens.includes(String(p.styleCode || '').toUpperCase()) || tokens.includes(String(p.id).toUpperCase()));
+      if (hit.length) return hit;
     }
     return fallbackList;
   };
-
   const featuredProds = products.filter(p => p.featured);
   const newestProds = [...products].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
   const trendingList = pickSection('trending', featuredProds.length ? featuredProds : products);
-  const newList = pickSection('newArrivals', newestProds);
   const bestList = pickSection('bestsellers', products);
-
-  const featuredCats = (hp.featuredCategoryIds || []).length
-    ? categories.filter(c => hp.featuredCategoryIds.includes(c.id))
-    : categories.slice(0, 9);
-
-  const activeBans = (hp.banners || []).filter(b => b.active !== false);
+  const newList = pickSection('newArrivals', newestProds);
   const sectionsCfg = hp.sections || {};
 
-  const renderShelfSection = (key, defaultTitle, items, linkSort = 'newest') => {
-    const cfg = sectionsCfg[key] || { heading: defaultTitle, visible: true, limit: 8 };
-    if (cfg.visible === false || !items.length) return '';
-    const slice = items.slice(0, Math.max(2, Number(cfg.limit || 8)));
+  // Featured categories for strip
+  const stripCats = (hp.featuredCategoryIds || []).length
+    ? categories.filter(c => hp.featuredCategoryIds.includes(c.id))
+    : categories;
+
+  // Dynamic "Prices Under" dark cards derived from real categories/catalog
+  const priceTiers = (() => {
+    const baseTiers = [
+      { label: categories[0]?.name || 'Shirts', cat: categories[0]?.id || '', max: 999, prod: products.find(p => p.categoryId === categories[0]?.id) || products[0] },
+      { label: categories[1]?.name || 'T-shirts', cat: categories[1]?.id || '', max: 1999, prod: products.find(p => p.categoryId === categories[1]?.id) || products[1] || products[0] },
+      { label: categories[2]?.name || 'Pants & Denim', cat: categories[2]?.id || '', max: 2999, prod: products.find(p => p.categoryId === categories[2]?.id) || products[2] || products[0] },
+      { label: 'All Menswear', cat: '', max: 4999, prod: products[3] || products[0] }
+    ];
+    return baseTiers.map(t => ({
+      ...t,
+      img: safeUrl((t.prod?.images || [])[0] || '')
+    }));
+  })();
+
+  const renderStripSection = ({ id, title, seeAllUrl, items, mode = 'default', badgeHtml = '' }) => {
+    if (!items.length) return '';
     return `
-      <section class="section-block">
-        <div class="section-head">
-          <div>
-            <h2>${esc(cfg.heading || defaultTitle)}</h2>
-            <div class="section-sub">${slice.length} picked style${slice.length === 1 ? '' : 's'}</div>
+      <section class="section-stack">
+        <div class="section-head-row">
+          <div class="section-title-group">
+            <h2>${esc(title)}</h2>
+            ${badgeHtml}
+            <a href="${seeAllUrl}" class="see-all-link"><span>See all</span>${icon('next', 16)}</a>
           </div>
-          <a href="#catalog?sort=${encodeURIComponent(linkSort)}" class="view-all-btn">VIEW ALL</a>
+          <div class="strip-arrows">
+            <button type="button" class="circle-arrow" data-scroll="${id}:-1" aria-label="Scroll left">${icon('prev', 17)}</button>
+            <button type="button" class="circle-arrow" data-scroll="${id}:1" aria-label="Scroll right">${icon('next', 17)}</button>
+          </div>
         </div>
-        <div class="prod-grid">${slice.map(p => renderProductCard(p, app)).join('')}</div>
+        <div class="h-strip" id="${id}">
+          ${items.map(p => renderProductCard(p, app, { mode })).join('')}
+        </div>
       </section>`;
   };
 
   root.innerHTML = `
-    ${hero.active !== false ? `
-      <section class="hero-banner ${heroImg ? 'has-img' : ''}" style="${heroImg ? `background-image:url('${esc(heroImg)}')` : ''}">
-        <div class="hero-scrim"></div>
-        <div class="hero-content">
-          ${hero.eyebrow ? `<span class="hero-eyebrow">${esc(hero.eyebrow)}</span>` : ''}
-          <h1>${esc(hero.headline || 'Everyday Menswear, Upgraded.')}</h1>
-          ${hero.subheadline ? `<p>${esc(hero.subheadline)}</p>` : ''}
-          <div class="btn-row">
-            <a href="${esc(safeUrl(hero.ctaUrl || '#catalog') || '#catalog')}" class="btn btn-amber btn-lg">${esc(hero.ctaText || 'Shop Collection')}</a>
-            <a href="#catalog?stock=in" class="btn btn-outline btn-lg" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.45)">In Stock Now</a>
-          </div>
-        </div>
+    <!-- Mobile Search Pill -->
+    <form class="mobile-search-pill" id="mobile-search-form" autocomplete="off">
+      ${icon('search', 19)}
+      <input id="mobile-search-input" type="search" placeholder="Search for brands, styles..." aria-label="Search styles" />
+      <a href="#catalog" class="mobile-filter-fab" aria-label="Filter and sort">${icon('filter', 18)}</a>
+    </form>
+
+    <!-- Editorial Hero Carousel -->
+    ${slides.length ? `
+      <section class="hero-carousel" id="hero-carousel" aria-label="Featured collections">
+        ${slides.map((sl, i) => {
+          const fp = sl.featuredProd;
+          const fpImg = fp ? safeUrl((fp.images || [])[0] || '') : '';
+          const fpPrice = fp ? computeProductPricing(fp, state.marketing).price : 0;
+          return `
+            <div class="hero-slide ${sl.imageUrl ? '' : 'no-img'} ${i === 0 ? '' : 'hidden'}" data-hslide="${i}">
+              ${sl.imageUrl ? `<img class="hero-img" src="${esc(sl.imageUrl)}" alt="${esc(sl.headline)}" /><div class="hero-grad"></div>` : ''}
+              <div class="hero-content">
+                <div class="hero-pills">
+                  <span class="hero-badge">${esc(sl.badge)}</span>
+                  <span class="hero-tag">${esc(sl.tag)}</span>
+                </div>
+                ${i === 0 ? `<h1>${esc(sl.headline)}</h1>` : `<h2>${esc(sl.headline)}</h2>`}
+                <p>${esc(sl.subheadline)}</p>
+                <div class="hero-actions">
+                  <a href="${esc(sl.ctaUrl)}" class="btn btn-primary">${esc(sl.ctaText)} ${icon('arrow', 16)}</a>
+                  ${fp ? `<a href="#product/${esc(fp.id)}" class="btn btn-outline">View Look</a>` : ''}
+                </div>
+              </div>
+              ${fp ? `
+                <a href="#product/${esc(fp.id)}" class="hero-float-card">
+                  ${fpImg ? `<img src="${esc(fpImg)}" alt="${esc(fp.title)}" />` : ''}
+                  <div class="hero-float-meta">
+                    <small>Featured Pick</small>
+                    <strong class="truncate">${esc(fp.title)}</strong>
+                    <strong class="tabular">${esc(fmtMoney(fpPrice))}</strong>
+                  </div>
+                  ${icon('next', 18)}
+                </a>` : ''}
+            </div>`;
+        }).join('')}
+
+        ${slides.length > 1 ? `
+          <div class="hero-controls">
+            <div class="hero-dots">
+              ${slides.map((_, i) => `<button type="button" class="hero-dot ${i === 0 ? 'active' : ''}" data-hdot="${i}" aria-label="Slide ${i + 1}"></button>`).join('')}
+            </div>
+            <button type="button" class="circle-arrow light" id="hero-prev" aria-label="Previous slide">${icon('prev', 16)}</button>
+            <button type="button" class="circle-arrow light" id="hero-next" aria-label="Next slide">${icon('next', 16)}</button>
+          </div>` : ''}
       </section>` : ''}
 
+    <!-- Category Strip -->
+    <section class="section-stack">
+      <div class="section-head-row">
+        <div class="section-title-group">
+          <h2>Category</h2>
+          <a href="#catalog" class="see-all-link"><span>See all</span>${icon('next', 16)}</a>
+        </div>
+        <div class="strip-arrows">
+          <button type="button" class="circle-arrow" data-scroll="cat-strip:-1" aria-label="Previous categories">${icon('prev', 17)}</button>
+          <button type="button" class="circle-arrow" data-scroll="cat-strip:1" aria-label="Next categories">${icon('next', 17)}</button>
+        </div>
+      </div>
+      <div class="h-strip" id="cat-strip">
+        <a href="#catalog?sort=newest" class="cat-tile dark">
+          <div class="cat-tile-box">${icon('newIn', 26)}</div>
+          <span class="cat-label">New In</span>
+        </a>
+        ${stripCats.map(c => {
+          const cImg = safeUrl(c.imageUrl || c.image || '');
+          return `<a href="#catalog?cat=${encodeURIComponent(c.id)}" class="cat-tile">
+            <div class="cat-tile-box">${cImg ? `<img src="${esc(cImg)}" alt="${esc(c.name)}" />` : `<span class="material-symbols-outlined">${categoryIcon(c.name)}</span>`}</div>
+            <span class="cat-label">${esc(c.name)}</span>
+          </a>`;
+        }).join('')}
+      </div>
+    </section>
+
+    <!-- Trending Now -->
+    ${(sectionsCfg.trending?.visible !== false) ? renderStripSection({
+      id: 'trending-strip',
+      title: sectionsCfg.trending?.heading || 'Trending Now',
+      seeAllUrl: '#catalog?sort=featured',
+      items: trendingList.slice(0, Number(sectionsCfg.trending?.limit || 8)),
+      mode: 'new'
+    }) : ''}
+
+    <!-- Flash Sale -->
+    ${flashItems.length ? renderStripSection({
+      id: 'flash-strip',
+      title: 'Flash Sale',
+      seeAllUrl: '#catalog?deals=1',
+      items: flashItems,
+      mode: 'flash',
+      badgeHtml: `<span class="flash-pill"><span class="material-symbols-outlined mat-fill">bolt</span><span id="flash-timer">--:--:--</span></span>`
+    }) : ''}
+
+    <!-- Best Selling -->
+    ${(sectionsCfg.bestsellers?.visible !== false) ? renderStripSection({
+      id: 'best-strip',
+      title: sectionsCfg.bestsellers?.heading || 'Best Selling',
+      seeAllUrl: '#catalog?sort=featured',
+      items: bestList.slice(0, Number(sectionsCfg.bestsellers?.limit || 8)),
+      mode: 'best'
+    }) : ''}
+
+    <!-- New Arrivals (if distinct products exist) -->
+    ${(sectionsCfg.newArrivals?.visible !== false && newList.length > 1) ? renderStripSection({
+      id: 'new-strip',
+      title: sectionsCfg.newArrivals?.heading || 'New Arrivals',
+      seeAllUrl: '#catalog?sort=newest',
+      items: newList.slice(0, Number(sectionsCfg.newArrivals?.limit || 8)),
+      mode: 'new'
+    }) : ''}
+
+    <!-- Prices Under Dark Cards -->
+    <section class="section-stack">
+      <div class="section-head-row">
+        <div class="section-title-group"><h2>Prices Under</h2></div>
+        <div class="strip-arrows">
+          <button type="button" class="circle-arrow" data-scroll="price-strip:-1" aria-label="Previous price tiers">${icon('prev', 17)}</button>
+          <button type="button" class="circle-arrow" data-scroll="price-strip:1" aria-label="Next price tiers">${icon('next', 17)}</button>
+        </div>
+      </div>
+      <div class="h-strip" id="price-strip">
+        ${priceTiers.map(t => `
+          <a href="#catalog?${t.cat ? `cat=${encodeURIComponent(t.cat)}&` : ''}maxPrice=${t.max}" class="price-tier-card">
+            ${t.img ? `<img src="${esc(t.img)}" alt="${esc(t.label)}" />` : ''}
+            <div class="price-tier-grad"></div>
+            <div class="price-tier-body">
+              <div>
+                <small>${esc(t.label)}</small>
+                <small style="opacity:0.65">Under</small>
+                <div class="price-tier-amt">${esc(fmtMoney(t.max))}</div>
+              </div>
+              <span class="price-tier-cta">Shop now ${icon('arrow', 15)}</span>
+            </div>
+          </a>`).join('')}
+      </div>
+    </section>
+
+    <!-- Store Info Strip -->
     <section class="trust-strip">
-      <div class="trust-item"><div class="trust-ico">${icon('truck', 18)}</div><div><strong>Fast India Delivery</strong><span>${esc(fmtMoney(store.flatShippingFee ?? 99))} KL · ${esc(fmtMoney(store.outsideKeralaShippingFee ?? 199))} outside</span></div></div>
+      <div class="trust-item"><div class="trust-ico">${icon('truck', 18)}</div><div><strong>Pan-India Delivery</strong><span>${esc(fmtMoney(store.flatShippingFee ?? 99))} KL · ${esc(fmtMoney(store.outsideKeralaShippingFee ?? 199))} outside</span></div></div>
       <div class="trust-item"><div class="trust-ico">${icon('return', 18)}</div><div><strong>Strict ${retDays}-Day Returns</strong><span>Unused &amp; tags intact</span></div></div>
-      <div class="trust-item"><div class="trust-ico">${icon('shield', 18)}</div><div><strong>COD &amp; Manual UPI</strong><span>Verified safe orders</span></div></div>
+      <div class="trust-item"><div class="trust-ico">${icon('shield', 18)}</div><div><strong>COD &amp; Manual UPI</strong><span>Admin-verified payments</span></div></div>
       <div class="trust-item"><div class="trust-ico">${icon('tag', 18)}</div><div><strong>Free Shipping</strong><span>${freeAt > 0 ? `Above ${esc(fmtMoney(freeAt))}` : 'On all orders'}</span></div></div>
     </section>
 
-    ${flashProducts.length ? `
-      <section class="section-block">
-        <div class="section-head flash-head">
-          <div>
-            <h2>Top Flash Deals <span class="flash-badge">${icon('bolt', 12)} LIVE</span></h2>
-            <div class="section-sub">Limited-time discounts applied automatically</div>
-          </div>
-          <a href="#catalog?deals=1" class="view-all-btn">VIEW ALL</a>
-        </div>
-        <div class="prod-shelf">${flashProducts.map(p => renderProductCard(p, app)).join('')}</div>
-      </section>` : ''}
-
-    ${featuredCats.length ? `
-      <section class="section-block">
-        <div class="section-head">
-          <div><h2>Shop by Category</h2><div class="section-sub">Browse our core menswear essentials</div></div>
-          <a href="#catalog" class="view-all-btn">ALL ITEMS</a>
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(125px,1fr));gap:10px;padding:14px 16px">
-          ${featuredCats.map(c => {
-            const cImg = safeUrl(c.imageUrl || c.image || '');
-            return `<a href="#catalog?cat=${encodeURIComponent(c.id)}" style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 6px;border:1px solid var(--border-light);border-radius:4px;text-align:center;background:#fff">
-              <div class="cat-chip-img" style="width:62px;height:62px">${cImg ? `<img src="${esc(cImg)}" alt="${esc(c.name)}" />` : esc((c.name || 'X').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase())}</div>
-              <span class="fw-600 text-sm truncate" style="max-width:100%">${esc(c.name)}</span>
-            </a>`;
-          }).join('')}
-        </div>
-      </section>` : ''}
-
-    ${activeBans.length ? `
-      <section class="promo-grid">
-        ${activeBans.map(b => {
-          const bImg = safeUrl(b.imageUrl || '');
-          return `<a href="${esc(safeUrl(b.ctaUrl || '#catalog') || '#catalog')}" class="promo-card" style="${bImg ? `background-image:url('${esc(bImg)}')` : ''}">
-            <h3>${esc(b.heading || 'Featured Offer')}</h3>
-            ${b.description ? `<p>${esc(b.description)}</p>` : ''}
-            ${b.ctaText ? `<span class="promo-cta">${esc(b.ctaText)} →</span>` : ''}
-          </a>`;
-        }).join('')}
-      </section>` : ''}
-
-    ${renderShelfSection('trending', 'Trending Now', trendingList, 'featured')}
-    ${renderShelfSection('newArrivals', 'New Arrivals', newList, 'newest')}
-    ${renderShelfSection('bestsellers', 'Bestsellers', bestList, 'price_asc')}
-
-    ${!products.length ? `
-      <section class="section-block">
-        <div class="empty-state">
-          <h3>Catalog is being stocked</h3>
-          <p>No active products are published yet. Check back shortly!</p>
-        </div>
-      </section>` : ''}
+    ${!products.length ? `<div class="card-box empty-state"><h3>Collection dropping soon</h3><p>Active products published in Admin will appear here automatically.</p></div>` : ''}
   `;
+
+  // Mobile search submit
+  root.querySelector('#mobile-search-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = root.querySelector('#mobile-search-input').value.trim();
+    app.navigate(`#catalog?q=${encodeURIComponent(val)}`);
+  });
+
+  // Strip scrolling
+  root.querySelectorAll('[data-scroll]').forEach(btn => {
+    btn.onclick = () => {
+      const [id, dir] = btn.dataset.scroll.split(':');
+      const el = root.querySelector(`#${id}`);
+      if (el) el.scrollBy({ left: Number(dir) * Math.max(240, el.clientWidth * 0.7), behavior: 'smooth' });
+    };
+  });
+
+  // Hero Carousel Controls
+  if (slides.length > 1) {
+    let cur = 0;
+    const goSlide = (next) => {
+      cur = (next + slides.length) % slides.length;
+      root.querySelectorAll('[data-hslide]').forEach((el, i) => el.classList.toggle('hidden', i !== cur));
+      root.querySelectorAll('[data-hdot]').forEach((el, i) => el.classList.toggle('active', i === cur));
+    };
+    root.querySelector('#hero-prev')?.addEventListener('click', () => goSlide(cur - 1));
+    root.querySelector('#hero-next')?.addEventListener('click', () => goSlide(cur + 1));
+    root.querySelectorAll('[data-hdot]').forEach(d => d.addEventListener('click', () => goSlide(Number(d.dataset.hdot))));
+    const car = root.querySelector('#hero-carousel');
+    const startTimer = () => {
+      if (heroTimer) clearInterval(heroTimer);
+      heroTimer = setInterval(() => {
+        if (!document.body.contains(car)) { clearHomeTimers(); return; }
+        goSlide(cur + 1);
+      }, 5000);
+    };
+    car.addEventListener('mouseenter', () => { if (heroTimer) clearInterval(heroTimer); });
+    car.addEventListener('mouseleave', startTimer);
+    startTimer();
+  }
+
+  // Live Flash Countdown
+  const timerEl = root.querySelector('#flash-timer');
+  if (timerEl) {
+    const updateClock = () => {
+      if (!document.body.contains(timerEl)) { clearInterval(flashTimer); return; }
+      const target = flashEndIso ? new Date(`${flashEndIso}T23:59:59`).getTime() : (new Date().setHours(23, 59, 59, 999));
+      const remSec = Math.max(0, Math.floor((target - Date.now()) / 1000));
+      const hrs = String(Math.floor(remSec / 3600)).padStart(2, '0');
+      const mins = String(Math.floor((remSec % 3600) / 60)).padStart(2, '0');
+      const secs = String(remSec % 60).padStart(2, '0');
+      timerEl.textContent = `${hrs}:${mins}:${secs}`;
+    };
+    updateClock();
+    flashTimer = setInterval(updateClock, 1000);
+  }
 
   bindProductCardActions(root, app);
 }
 
-// ---------- Catalog View (Filters + Search + Sort + Grid) ----------
-let catalogUi = { page: 1, mobileFilter: false };
+// ---------- Catalog View ----------
+let catalogUi = { page: 1 };
 
 export async function renderCatalog(root, { app, queryParams = {} }) {
+  clearHomeTimers();
   const { state, fmtMoney } = app;
   const q = (queryParams.q || '').trim();
   const cat = queryParams.cat || '';
@@ -223,10 +436,7 @@ export async function renderCatalog(root, { app, queryParams = {} }) {
     }
     if (cat && p.categoryId !== cat && p.categoryName !== cat && p.category !== cat) return false;
     if (brand && p.brandId !== brand && p.brandName !== brand && p.brand !== brand) return false;
-    if (size) {
-      const qty = Number(p.sizeStock?.[size] ?? 0);
-      if (qty <= 0) return false;
-    }
+    if (size && Number(p.sizeStock?.[size] ?? 0) <= 0) return false;
     if (stock === 'in' && totalStockOf(p) <= 0) return false;
     if (deals && !computeProductPricing(p, state.marketing).flashName) return false;
     if (maxPrice > 0 && computeProductPricing(p, state.marketing).price > maxPrice) return false;
@@ -254,38 +464,34 @@ export async function renderCatalog(root, { app, queryParams = {} }) {
     const qs = sp.toString();
     return `#catalog${qs ? `?${qs}` : ''}`;
   };
-
   const activeCatName = state.categories.find(c => c.id === cat || c.name === cat)?.name || cat;
 
   root.innerHTML = `
     <div class="breadcrumbs">
-      <a href="#home">Home</a> <span>›</span>
-      <span>${esc(q ? `Search: "${q}"` : (activeCatName || (deals ? 'Flash Deals' : 'All Products')))}</span>
+      <a href="#home">Home</a> <span>/</span>
+      <span>${esc(q ? `Search: "${q}"` : (activeCatName || (deals ? 'Flash Sale' : 'All Styles')))}</span>
     </div>
 
     <div class="catalog-layout">
-      <aside class="filter-panel ${catalogUi.mobileFilter ? 'mobile-open' : ''}" id="cat-filter-panel">
+      <aside class="filter-panel" id="cat-filter-panel">
         <div class="filter-head">
           <h3>Filters</h3>
           <div class="btn-row" style="gap:6px">
-            <a href="#catalog" class="text-xs fw-700 text-brand">CLEAR ALL</a>
-            <button type="button" class="btn btn-sm btn-outline mobile-filter-btn" id="close-filters">${icon('close', 14)}</button>
+            <a href="#catalog" class="text-xs fw-600 text-brand">Clear</a>
+            <button type="button" class="btn btn-sm btn-outline mobile-filter-btn" id="close-filters">${icon('close', 15)}</button>
           </div>
         </div>
-
         <div class="filter-group">
           <h4>Category</h4>
           <label class="filter-check"><input type="radio" name="f-cat" value="" ${!cat ? 'checked' : ''} /> All Categories</label>
           ${state.categories.map(c => `<label class="filter-check"><input type="radio" name="f-cat" value="${esc(c.id)}" ${cat === c.id ? 'checked' : ''} /> ${esc(c.name)}</label>`).join('')}
         </div>
-
         ${state.brands.length ? `
           <div class="filter-group">
             <h4>Brand</h4>
             <label class="filter-check"><input type="radio" name="f-brand" value="" ${!brand ? 'checked' : ''} /> All Brands</label>
             ${state.brands.map(b => `<label class="filter-check"><input type="radio" name="f-brand" value="${esc(b.id)}" ${brand === b.id ? 'checked' : ''} /> ${esc(b.name)}</label>`).join('')}
           </div>` : ''}
-
         ${allSizes.length ? `
           <div class="filter-group">
             <h4>Size (In Stock)</h4>
@@ -293,57 +499,57 @@ export async function renderCatalog(root, { app, queryParams = {} }) {
               ${allSizes.map(sz => `<button type="button" class="size-chip-btn ${size === sz ? 'active' : ''}" data-fsize="${esc(sz)}">${esc(sz)}</button>`).join('')}
             </div>
           </div>` : ''}
-
         <div class="filter-group">
           <h4>Max Price</h4>
-          <select id="f-maxprice" style="width:100%;height:34px;border:1px solid var(--border);border-radius:3px;padding:0 8px">
+          <select id="f-maxprice" style="width:100%;height:36px;border:1px solid var(--border);border-radius:var(--r-full);padding:0 12px;background:#fff">
             <option value="">Any Price</option>
             ${[499, 999, 1499, 1999, 2999, 4999].map(v => `<option value="${v}" ${maxPrice === v ? 'selected' : ''}>Under ${esc(fmtMoney(v))}</option>`).join('')}
           </select>
         </div>
-
         <div class="filter-group" style="border-bottom:0">
-          <h4>Availability &amp; Offers</h4>
-          <label class="filter-check"><input type="checkbox" id="f-instock" ${stock === 'in' ? 'checked' : ''} /> Exclude Out of Stock</label>
-          <label class="filter-check"><input type="checkbox" id="f-deals" ${deals ? 'checked' : ''} /> Flash Deals Only</label>
+          <h4>Availability</h4>
+          <label class="filter-check"><input type="checkbox" id="f-instock" ${stock === 'in' ? 'checked' : ''} /> In Stock Only</label>
+          <label class="filter-check"><input type="checkbox" id="f-deals" ${deals ? 'checked' : ''} /> Flash Sale Only</label>
         </div>
       </aside>
 
-      <section class="card-box">
-        <div class="catalog-topbar">
-          <div>
-            <strong style="font-size:15.5px">${esc(q ? `Results for "${q}"` : (activeCatName || (deals ? 'Flash Deals' : 'Menswear Collection')))}</strong>
-            <span class="text-xs text-muted" style="margin-left:8px">(Showing ${pageRows.length} of ${list.length})</span>
-          </div>
-          <div class="btn-row">
-            <button type="button" class="btn btn-sm btn-outline mobile-filter-btn" id="open-filters">${icon('filter', 13)} Filters</button>
-            <div class="sort-tabs">
-              <span class="text-xs fw-700 text-muted">Sort By</span>
-              ${[['featured', 'Popularity'], ['newest', 'Newest First'], ['price_asc', 'Price -- Low to High'], ['price_desc', 'Price -- High to Low']].map(([k, lbl]) =>
-                `<button type="button" class="sort-tab ${sort === k ? 'active' : ''}" data-sort="${k}">${lbl}</button>`).join('')}
+      <section class="section-stack">
+        <div class="card-box">
+          <div class="catalog-topbar">
+            <div>
+              <strong style="font-size:16px">${esc(q ? `Results for "${q}"` : (activeCatName || (deals ? 'Flash Sale' : 'All Styles')))}</strong>
+              <span class="text-xs text-muted" style="margin-left:8px">${list.length} item${list.length === 1 ? '' : 's'}</span>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-outline mobile-filter-btn" id="open-filters">${icon('filter', 15)} Filters</button>
+              <div class="sort-tabs">
+                ${[['featured', 'Popular'], ['newest', 'Newest'], ['price_asc', 'Price Low'], ['price_desc', 'Price High']].map(([k, lbl]) =>
+                  `<button type="button" class="sort-tab ${sort === k ? 'active' : ''}" data-sort="${k}">${lbl}</button>`).join('')}
+              </div>
             </div>
           </div>
+          <div style="padding:16px">
+            ${pageRows.length ? `
+              <div class="prod-grid">${pageRows.map(p => renderProductCard(p, app, { mode: deals ? 'flash' : 'default' })).join('')}</div>
+              ${totalPages > 1 ? `
+                <div style="padding-top:18px;display:flex;justify-content:center;align-items:center;gap:12px">
+                  <button type="button" class="btn btn-sm btn-outline" id="pg-prev" ${page <= 1 ? 'disabled' : ''}>Prev</button>
+                  <span class="text-sm fw-600">Page ${page} of ${totalPages}</span>
+                  <button type="button" class="btn btn-sm btn-outline" id="pg-next" ${page >= totalPages ? 'disabled' : ''}>Next</button>
+                </div>` : ''}
+            ` : `
+              <div class="empty-state">
+                <h3>No matching styles found</h3>
+                <p>Try clearing a filter or searching by style code or colour.</p>
+                <a href="#catalog" class="btn btn-primary btn-sm mt-2">View All Styles</a>
+              </div>`}
+          </div>
         </div>
-
-        ${pageRows.length ? `
-          <div class="prod-grid tight">${pageRows.map(p => renderProductCard(p, app)).join('')}</div>
-          ${totalPages > 1 ? `
-            <div style="padding:14px 16px;border-top:1px solid var(--border-light);display:flex;justify-content:center;align-items:center;gap:12px">
-              <button type="button" class="btn btn-sm btn-outline" id="pg-prev" ${page <= 1 ? 'disabled' : ''}>Prev</button>
-              <span class="text-sm fw-600">Page ${page} of ${totalPages}</span>
-              <button type="button" class="btn btn-sm btn-outline" id="pg-next" ${page >= totalPages ? 'disabled' : ''}>Next</button>
-            </div>` : ''}
-        ` : `
-          <div class="empty-state">
-            <h3>No products match your filters</h3>
-            <p>Try clearing a filter or searching with a different keyword or style code.</p>
-            <a href="#catalog" class="btn btn-primary btn-sm mt-2">View All Products</a>
-          </div>`}
       </section>
     </div>
   `;
 
-  const go = (patch) => { catalogUi.page = 1; catalogUi.mobileFilter = false; app.navigate(buildUrl(patch)); };
+  const go = (patch) => { catalogUi.page = 1; app.navigate(buildUrl(patch)); };
   root.querySelectorAll('[name="f-cat"]').forEach(el => el.onchange = () => go({ cat: el.value }));
   root.querySelectorAll('[name="f-brand"]').forEach(el => el.onchange = () => go({ brand: el.value }));
   root.querySelectorAll('[data-fsize]').forEach(el => el.onclick = () => go({ size: size === el.dataset.fsize ? '' : el.dataset.fsize }));
@@ -353,18 +559,19 @@ export async function renderCatalog(root, { app, queryParams = {} }) {
   root.querySelectorAll('[data-sort]').forEach(el => el.onclick = () => go({ sort: el.dataset.sort }));
   root.querySelector('#pg-prev')?.addEventListener('click', () => { catalogUi.page = page - 1; renderCatalog(root, { app, queryParams }); window.scrollTo(0, 0); });
   root.querySelector('#pg-next')?.addEventListener('click', () => { catalogUi.page = page + 1; renderCatalog(root, { app, queryParams }); window.scrollTo(0, 0); });
-  root.querySelector('#open-filters')?.addEventListener('click', () => { root.querySelector('#cat-filter-panel').classList.add('mobile-open'); });
-  root.querySelector('#close-filters')?.addEventListener('click', () => { root.querySelector('#cat-filter-panel').classList.remove('mobile-open'); });
+  root.querySelector('#open-filters')?.addEventListener('click', () => root.querySelector('#cat-filter-panel').classList.add('mobile-open'));
+  root.querySelector('#close-filters')?.addEventListener('click', () => root.querySelector('#cat-filter-panel').classList.remove('mobile-open'));
 
   bindProductCardActions(root, app);
 }
 
-// ---------- Product Detail Page (Sticky Flipkart 2-Col) ----------
+// ---------- Product Detail Page ----------
 export async function renderProductDetail(root, { app, productId }) {
+  clearHomeTimers();
   const { state, fmtMoney } = app;
   const p = state.products.find(x => x.id === productId);
   if (!p) {
-    root.innerHTML = `<div class="card-box empty-state"><h3>Product not found</h3><p>This product may be unavailable or removed.</p><a href="#catalog" class="btn btn-primary btn-sm mt-2">Browse Catalog</a></div>`;
+    root.innerHTML = `<div class="card-box empty-state"><h3>Style not found</h3><p>This item may be unavailable or removed.</p><a href="#catalog" class="btn btn-primary btn-sm mt-2">Browse Catalog</a></div>`;
     return;
   }
 
@@ -378,8 +585,8 @@ export async function renderProductDetail(root, { app, productId }) {
   const productReviews = state.reviews.filter(r => r.productId === p.id).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
   const related = state.products.filter(x => x.id !== p.id && x.categoryId === p.categoryId).slice(0, 4);
   const retDays = Number(state.store.returnWindowDays ?? 7);
-
   const waPhone = state.store.supportWhatsApp || state.store.supportPhone || '';
+
   const buildWaOrderLink = () => buildWhatsAppUrl(
     waPhone,
     `Hi ${app.storeName()}, I would like to order:\n• Product: ${p.title}\n• Style Code: ${(p.styleCode || '').toUpperCase()}\n• Colour: ${p.colour || 'Standard'}\n• Size: ${selectedSize || 'Standard'}\n• Price: ${fmtMoney(pricing.price)}\nPlease confirm availability.`
@@ -387,8 +594,8 @@ export async function renderProductDetail(root, { app, productId }) {
 
   root.innerHTML = `
     <div class="breadcrumbs">
-      <a href="#home">Home</a> <span>›</span>
-      <a href="#catalog?cat=${encodeURIComponent(p.categoryId || '')}">${esc(p.categoryName || 'Catalog')}</a> <span>›</span>
+      <a href="#home">Home</a> <span>/</span>
+      <a href="#catalog?cat=${encodeURIComponent(p.categoryId || '')}">${esc(p.categoryName || 'Catalog')}</a> <span>/</span>
       <span>${esc(p.title)}</span>
     </div>
 
@@ -399,43 +606,44 @@ export async function renderProductDetail(root, { app, productId }) {
             ${imgs.map((src, i) => `<button type="button" class="pdp-thumb ${i === 0 ? 'active' : ''}" data-img="${i}"><img src="${esc(src)}" alt="View ${i + 1}" /></button>`).join('')}
           </div>
           <div class="pdp-main-img">
-            <button type="button" class="wish-fab ${wished ? 'active' : ''}" id="pdp-wish" aria-label="Toggle wishlist">${icon('heart', 17, wished)}</button>
+            <button type="button" class="card-wish-btn ${wished ? 'active' : ''}" id="pdp-wish" aria-label="Toggle wishlist">${icon('heart', 18, wished)}</button>
+            ${pricing.discountPct > 0 && pricing.flashName ? `<span class="card-pill-top">-${pricing.discountPct}%</span>` : ''}
             ${imgs.length ? `<img id="pdp-main" src="${esc(imgs[0])}" alt="${esc(p.title)}" />` : `<span class="prod-ph">NO IMAGE</span>`}
           </div>
         </div>
 
         <div class="pdp-cta-grid">
-          <button type="button" class="btn btn-amber btn-lg" id="pdp-add-cart" ${totalStock <= 0 ? 'disabled' : ''}>ADD TO CART</button>
-          <button type="button" class="btn btn-orange btn-lg" id="pdp-buy-now" ${totalStock <= 0 ? 'disabled' : ''}>BUY NOW</button>
+          <button type="button" class="btn btn-amber btn-lg" id="pdp-add-cart" ${totalStock <= 0 ? 'disabled' : ''}>${icon('cart', 18)} Add to Bag</button>
+          <button type="button" class="btn btn-primary btn-lg" id="pdp-buy-now" ${totalStock <= 0 ? 'disabled' : ''}>Buy Now ${icon('arrow', 16)}</button>
         </div>
-        ${waPhone ? `<a href="${esc(buildWaOrderLink())}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-lg pdp-wa-btn" id="pdp-wa-btn">${icon('chat', 16)} Order on WhatsApp</a>` : ''}
+        ${waPhone ? `<a href="${esc(buildWaOrderLink())}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-lg pdp-wa-btn" id="pdp-wa-btn">${icon('chat', 17)} Order on WhatsApp</a>` : ''}
       </div>
 
       <div class="pdp-right">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="style-code-badge">${esc((p.styleCode || 'UNASSIGNED').toUpperCase())}</span>
-          ${p.brandName ? `<span class="text-xs fw-700 text-muted" style="text-transform:uppercase">${esc(p.brandName)}</span>` : ''}
-          ${pricing.flashName ? `<span class="badge badge-amber">${icon('bolt', 11)} ${esc(pricing.flashName)}</span>` : ''}
+          <span class="style-code-badge">${esc((p.styleCode || 'XC').toUpperCase())}</span>
+          ${p.brandName ? `<span class="text-xs fw-600 text-muted" style="text-transform:uppercase">${esc(p.brandName)}</span>` : ''}
+          ${pricing.flashName ? `<span class="flash-pill">${icon('bolt', 13, true)} ${esc(pricing.flashName)}</span>` : ''}
         </div>
 
         <h1 class="pdp-title">${esc(p.title)}</h1>
 
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          ${revSummary.count ? `<span class="rating-pill">${revSummary.avg.toFixed(1)} ${icon('star', 11)}</span><span class="text-sm text-muted">${revSummary.count} Rating${revSummary.count === 1 ? '' : 's'} &amp; Review${revSummary.count === 1 ? '' : 's'}</span>` : `<span class="text-xs text-muted">Be the first to review this product</span>`}
-          <span class="text-xs text-secondary">· Colour: <span class="swatch-dot" style="background:${esc(p.colourHex || '#141619')}"></span><strong>${esc(p.colour || 'Standard')}</strong></span>
+          ${revSummary.count ? `<span class="rating-pill">${icon('star', 13, true)} ${revSummary.avg.toFixed(1)} (${revSummary.count})</span>` : `<span class="text-xs text-muted">No reviews yet</span>`}
+          <span class="text-xs text-secondary">· Colour: <span class="swatch-dot" style="background:${esc(p.colourHex || '#181818')}"></span><strong>${esc(p.colour || 'Standard')}</strong></span>
         </div>
 
         <div class="pdp-price-bar">
-          <span class="pdp-price-big tabular">${esc(fmtMoney(pricing.price))}</span>
+          <span class="pdp-price-big tabular ${pricing.flashName ? 'text-red' : ''}">${esc(fmtMoney(pricing.price))}</span>
           ${pricing.originalPrice > pricing.price ? `<span class="price-mrp" style="font-size:15px">${esc(fmtMoney(pricing.originalPrice))}</span>` : ''}
-          ${pricing.discountPct > 0 ? `<span class="price-off" style="font-size:15px">${pricing.discountPct}% off</span>` : ''}
-          <span class="text-xs text-muted">${state.store.taxInclusive !== false ? 'Inclusive of all taxes' : `+ ${Number(state.store.taxRate || 0)}% GST at checkout`}</span>
+          ${pricing.discountPct > 0 ? `<span class="badge badge-red">${pricing.discountPct}% off</span>` : ''}
+          <span class="text-xs text-muted">${state.store.taxInclusive !== false ? 'Inclusive of taxes' : `+ ${Number(state.store.taxRate || 0)}% GST`}</span>
         </div>
 
         <div class="pdp-section">
           <div class="pdp-label-row">
             <span class="pdp-label">Select Size</span>
-            <button type="button" class="btn btn-sm btn-outline" id="pdp-size-guide">${icon('ruler', 13)} Size Guide</button>
+            <button type="button" class="btn btn-sm btn-outline" id="pdp-size-guide">${icon('ruler', 15)} Size Guide</button>
           </div>
           <div class="size-select-grid" id="pdp-sizes">
             ${sizes.length ? sizes.map(sz => {
@@ -450,66 +658,62 @@ export async function renderProductDetail(root, { app, productId }) {
         </div>
 
         <div class="pdp-section">
-          <div class="pdp-label-row"><span class="pdp-label">${icon('pin', 14)} Check Delivery &amp; Serviceability</span></div>
+          <div class="pdp-label-row"><span class="pdp-label">Delivery Check</span></div>
           <div class="pin-check-box">
             <input id="pdp-pin-input" type="text" maxlength="6" placeholder="Enter 6-digit PIN code" value="${esc(localStorage.getItem('xcmen_pin') || '')}" />
             <button type="button" class="btn btn-sm btn-primary" id="pdp-pin-btn">Check</button>
           </div>
-          <div id="pdp-pin-result" class="text-sm mt-2 text-muted">Default shipping: ${esc(fmtMoney(state.store.flatShippingFee ?? 99))} (Kerala) · ${esc(fmtMoney(state.store.outsideKeralaShippingFee ?? 199))} (Rest of India).</div>
+          <div id="pdp-pin-result" class="text-xs mt-2 text-muted">Shipping: ${esc(fmtMoney(state.store.flatShippingFee ?? 99))} Kerala · ${esc(fmtMoney(state.store.outsideKeralaShippingFee ?? 199))} outside Kerala.</div>
         </div>
 
         <div class="pdp-section">
-          <div class="pdp-label mb-2">Highlights &amp; Specifications</div>
+          <div class="pdp-label mb-2">Specifications</div>
           <table class="spec-table">
             <tbody>
               <tr><td>Style Code</td><td class="mono fw-600">${esc((p.styleCode || '—').toUpperCase())}</td></tr>
-              <tr><td>Colour</td><td><span class="swatch-dot" style="background:${esc(p.colourHex || '#141619')}"></span>${esc(p.colour || 'Standard')}</td></tr>
+              <tr><td>Colour</td><td><span class="swatch-dot" style="background:${esc(p.colourHex || '#181818')}"></span>${esc(p.colour || 'Standard')}</td></tr>
               <tr><td>Category</td><td>${esc(p.categoryName || '—')}</td></tr>
               ${p.brandName ? `<tr><td>Brand</td><td>${esc(p.brandName)}</td></tr>` : ''}
               ${p.fabric ? `<tr><td>Fabric</td><td>${esc(p.fabric)}</td></tr>` : ''}
               ${p.fit ? `<tr><td>Fit</td><td>${esc(p.fit)}</td></tr>` : ''}
-              <tr><td>Returns Policy</td><td><strong>Strict ${retDays}-day return</strong> from delivery (unused, tags intact)</td></tr>
-              <tr><td>Payment Options</td><td>${state.store.codEnabled !== false ? 'Cash on Delivery' : ''}${state.store.codEnabled !== false && state.store.upiEnabled !== false ? ' · ' : ''}${state.store.upiEnabled !== false ? 'Manual UPI (verified)' : ''}</td></tr>
+              <tr><td>Returns</td><td><strong>Strict ${retDays}-day return</strong> from delivery (unused, tags intact)</td></tr>
+              <tr><td>Payments</td><td>${state.store.codEnabled !== false ? 'COD' : ''}${state.store.codEnabled !== false && state.store.upiEnabled !== false ? ' · ' : ''}${state.store.upiEnabled !== false ? 'Manual UPI' : ''}</td></tr>
             </tbody>
           </table>
         </div>
 
-        ${p.description ? `
-          <div class="pdp-section">
-            <div class="pdp-label mb-2">Description</div>
-            <div class="text-sm text-secondary" style="white-space:pre-wrap;line-height:1.6">${esc(p.description)}</div>
-          </div>` : ''}
+        ${p.description ? `<div class="pdp-section"><div class="pdp-label mb-2">Description</div><div class="text-sm text-secondary" style="white-space:pre-wrap;line-height:1.6">${esc(p.description)}</div></div>` : ''}
 
-        <!-- Customer Reviews -->
         <div class="pdp-section" id="pdp-reviews">
           <div class="pdp-label-row">
-            <span class="pdp-label">Ratings &amp; Reviews (${productReviews.length})</span>
-            <button type="button" class="btn btn-sm btn-outline" id="pdp-write-review">Rate Product</button>
+            <span class="pdp-label">Reviews (${productReviews.length})</span>
+            <button type="button" class="btn btn-sm btn-outline" id="pdp-write-review">Write Review</button>
           </div>
           ${productReviews.length ? productReviews.map(r => `
-            <div style="padding:12px 0;border-bottom:1px solid var(--border-light)">
+            <div style="padding:12px 0;border-bottom:1px solid var(--surface-low)">
               <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
-                <span class="rating-pill">${Math.min(5, Math.max(1, Number(r.rating || 5)))} ${icon('star', 10)}</span>
-                <strong class="text-sm">${esc(r.customerName || 'Verified Buyer')}</strong>
+                <span class="rating-pill">${icon('star', 12, true)} ${Math.min(5, Math.max(1, Number(r.rating || 5)))}</span>
+                <strong class="text-sm">${esc(r.customerName || 'Buyer')}</strong>
                 <span class="text-xs text-muted">${esc(fmtDate(r.createdAt || r.createdAtMs))}</span>
               </div>
-              <p style="margin:0;font-size:13.5px;color:var(--ink-secondary)">${esc(r.comment || r.text || '')}</p>
+              <p style="margin:0;font-size:13.5px;color:#4a4a4a">${esc(r.comment || r.text || '')}</p>
             </div>`).join('') : `<p class="text-sm text-muted">No approved reviews yet.</p>`}
         </div>
       </div>
     </div>
 
     ${related.length ? `
-      <section class="section-block mt-3">
-        <div class="section-head">
-          <h2>Similar Products</h2>
-          <a href="#catalog?cat=${encodeURIComponent(p.categoryId || '')}" class="view-all-btn">VIEW ALL</a>
+      <section class="section-stack">
+        <div class="section-head-row">
+          <div class="section-title-group">
+            <h2>You May Also Like</h2>
+            <a href="#catalog?cat=${encodeURIComponent(p.categoryId || '')}" class="see-all-link"><span>See all</span>${icon('next', 16)}</a>
+          </div>
         </div>
         <div class="prod-grid">${related.map(rp => renderProductCard(rp, app)).join('')}</div>
       </section>` : ''}
   `;
 
-  // Thumbnails
   root.querySelectorAll('#pdp-thumbs [data-img]').forEach(btn => {
     btn.onclick = () => {
       root.querySelectorAll('#pdp-thumbs .pdp-thumb').forEach(b => b.classList.remove('active'));
@@ -518,13 +722,11 @@ export async function renderProductDetail(root, { app, productId }) {
     };
   });
 
-  // Size selection
   root.querySelectorAll('#pdp-sizes [data-sz]').forEach(btn => {
     btn.onclick = () => {
       selectedSize = btn.dataset.sz;
       root.querySelectorAll('#pdp-sizes .pdp-size-btn').forEach(b => b.classList.toggle('active', b.dataset.sz === selectedSize));
-      const hint = root.querySelector('#pdp-sku-hint');
-      hint.innerHTML = p.sizeSkus?.[selectedSize] ? `SKU: <span class="mono">${esc(p.sizeSkus[selectedSize])}</span>` : '';
+      root.querySelector('#pdp-sku-hint').innerHTML = p.sizeSkus?.[selectedSize] ? `SKU: <span class="mono">${esc(p.sizeSkus[selectedSize])}</span>` : '';
       const waBtn = root.querySelector('#pdp-wa-btn');
       if (waBtn) waBtn.href = buildWaOrderLink();
     };
@@ -535,8 +737,7 @@ export async function renderProductDetail(root, { app, productId }) {
 
   const addSelected = (goCheckout = false) => {
     if (!selectedSize) return app.toast('Please select an available size.', 'warning');
-    const ok = app.addToCart(p, selectedSize, 1);
-    if (!ok) return;
+    if (!app.addToCart(p, selectedSize, 1)) return;
     if (goCheckout) {
       if (!state.user) {
         app.toast('Please sign in or register to continue to checkout.', 'info');
@@ -544,41 +745,37 @@ export async function renderProductDetail(root, { app, productId }) {
         return;
       }
       app.navigate('#checkout');
-    } else {
-      app.openCartDrawer();
-    }
+    } else app.openCartDrawer();
   };
   root.querySelector('#pdp-add-cart').onclick = () => addSelected(false);
   root.querySelector('#pdp-buy-now').onclick = () => addSelected(true);
 
-  // PIN code check
   const runPinCheck = () => {
     const pin = root.querySelector('#pdp-pin-input').value.trim();
     const out = root.querySelector('#pdp-pin-result');
     const res = checkPincode(pin, state.shippingZones, state.store);
-    if (!res.valid) { out.className = 'text-sm mt-2 text-red'; out.textContent = res.message; return; }
+    if (!res.valid) { out.className = 'text-xs mt-2 text-red'; out.textContent = res.message; return; }
     localStorage.setItem('xcmen_pin', pin);
-    if (!res.serviceable) { out.className = 'text-sm mt-2 text-red fw-600'; out.textContent = res.message; return; }
-    out.className = 'text-sm mt-2 text-green fw-600';
+    if (!res.serviceable) { out.className = 'text-xs mt-2 text-red fw-600'; out.textContent = res.message; return; }
+    out.className = 'text-xs mt-2 text-green fw-600';
     out.textContent = `${res.message} · Shipping: ${fmtMoney(res.fee)} (Free above ${fmtMoney(res.freeThreshold)})`;
   };
   root.querySelector('#pdp-pin-btn').onclick = runPinCheck;
   root.querySelector('#pdp-pin-input').onkeydown = (e) => { if (e.key === 'Enter') runPinCheck(); };
   if (localStorage.getItem('xcmen_pin')) runPinCheck();
 
-  // Write Review
   root.querySelector('#pdp-write-review').onclick = () => {
     if (!state.user) {
-      app.toast('Please sign in to submit a product review.', 'info');
+      app.toast('Please sign in to submit a review.', 'info');
       app.openAuthModal({ onSuccess: () => root.querySelector('#pdp-write-review').click() });
       return;
     }
     app.openModal({
       title: `Review — ${p.title}`,
-      subtitle: 'Reviews appear publicly after moderation approval.',
+      subtitle: 'Reviews appear publicly after moderation.',
       body: `
         <div class="field mb-2">
-          <label>Rating (1–5 Stars)</label>
+          <label>Rating</label>
           <select id="rv-rating">
             <option value="5">5 ★ — Excellent</option>
             <option value="4">4 ★ — Good</option>
@@ -587,31 +784,23 @@ export async function renderProductDetail(root, { app, productId }) {
             <option value="1">1 ★ — Poor</option>
           </select>
         </div>
-        <div class="field"><label>Your Review *</label><textarea id="rv-comment" rows="4" placeholder="Share feedback on fabric, fit, sizing, and quality…"></textarea></div>
-      `,
+        <div class="field"><label>Your Review *</label><textarea id="rv-comment" rows="4" placeholder="Share feedback on fabric, fit, sizing…"></textarea></div>`,
       footer: `<button type="button" class="btn btn-outline" id="rv-cancel">Cancel</button><button type="button" class="btn btn-primary" id="rv-submit">Submit Review</button>`,
       onMount: (mb, mf) => {
         mf.querySelector('#rv-cancel').onclick = app.closeModal;
         mf.querySelector('#rv-submit').onclick = async (e) => {
           const comment = mb.querySelector('#rv-comment').value.trim();
-          const rating = Number(mb.querySelector('#rv-rating').value || 5);
-          if (comment.length < 5) return app.toast('Please write a short review (at least 5 characters).', 'warning');
-          const btn = e.currentTarget;
-          btn.disabled = true; btn.textContent = 'Submitting…';
+          if (comment.length < 5) return app.toast('Write at least 5 characters.', 'warning');
+          const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Submitting…';
           try {
             await addDoc(collection(db, COLLECTIONS.reviews), {
-              productId: p.id,
-              productTitle: p.title,
-              userId: state.user.uid,
+              productId: p.id, productTitle: p.title, userId: state.user.uid,
               customerName: state.userDoc?.name || state.user.displayName || state.user.email,
-              rating,
-              comment,
-              status: 'pending',
-              createdAt: serverTimestamp(),
-              createdAtMs: Date.now()
+              rating: Number(mb.querySelector('#rv-rating').value || 5),
+              comment, status: 'pending', createdAt: serverTimestamp(), createdAtMs: Date.now()
             });
             app.closeModal();
-            app.toast('Thank you! Your review has been submitted for approval.', 'success');
+            app.toast('Review submitted for approval.', 'success');
           } catch (err) {
             app.toast(friendlyError(err), 'error');
             btn.disabled = false; btn.textContent = 'Submit Review';

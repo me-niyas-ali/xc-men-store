@@ -1,13 +1,13 @@
 # XC MEN — Customer Storefront
 
-Zero-build, mobile-friendly **Flipkart-inspired customer storefront** built with pure HTML/CSS/ES modules and Firebase JS SDK v10.14.1 (CDN), deployable directly to GitHub Pages.
+Zero-build, mobile-friendly **minimalist editorial customer storefront** built with pure HTML/CSS/ES modules and Firebase JS SDK v10.14.1 (CDN), deployable directly to GitHub Pages.
 
 Connected to the exact same Firebase project (`us-fabi-store`) and Firestore schema as **[`xc-men-admin`](https://github.com/me-niyas-ali/xc-men-admin)** so every update in Admin appears live on the storefront without redeployment.
 
 ## Features
 
-- **Dynamic Branding & CMS** (`settings/store`, `settings/homepage`, `settings/policies`, `settings/marketing`): store name, logo, live scroll-snap announcement carousel, hero banner, promo banners, featured categories, curated shelves, flash sales, dynamic policies, and maintenance mode gate.
-- **Marketplace Shopping Experience**: vibrant blue header (`#2874F0`), live search suggestions, category strip, sticky catalog filters + mobile filter drawer, horizontal deal shelves, sticky 2-column Product Detail Page, XS–3XL size picker, and Wishlist heart synced to `users/{uid}.wishlist`.
+- **Dynamic Branding & CMS** (`settings/store`, `settings/homepage`, `settings/policies`, `settings/marketing`): store name, logo, infinite announcement marquee, editorial hero carousel with featured-product floating card, category icon strip, Trending Now / Flash Sale (live countdown) / Best Selling / Prices Under shelves, dynamic policies, and maintenance mode gate.
+- **Studio Shopping Experience**: clean monochrome `#181818` / `#FFFFFF` / `#F4F3F3` palette (`Instrument Sans` + `Spline Sans Mono`), inline pill navigation, floating pill mobile bottom nav, live search suggestions, sticky catalog filters + mobile filter drawer, Quick-Add size picker modal (`+` button), sticky 2-column Product Detail Page, XS–3XL size picker, and Wishlist heart synced to `users/{uid}.wishlist`.
 - **Independent Product Documents**: every colour is rendered as an independent product card (no colourway grouping). Never reads `product_private` (`costPrice`).
 - **Size Guide Modal**: reads `settings/store.sizeGuide` with a built-in menswear chart fallback (`DEFAULT_SIZE_GUIDE`).
 - **PIN Code Serviceability & Shipping Rules**: validates active `shipping_zones` (supported/blocked PINs & ETA), defaulting to **₹99 inside Kerala** and **₹199 outside Kerala** (with free-shipping threshold).

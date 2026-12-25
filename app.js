@@ -1,5 +1,5 @@
 // ============================================================================
-// XC MEN Customer Storefront — Main Coordinator & Router
+// XC Men Customer Storefront — Main Coordinator & Router
 // Real-time Firestore sync with xc-men-admin (zero redeployment needed).
 // ============================================================================
 
@@ -12,7 +12,7 @@ import {
   query, where, onSnapshot, arrayUnion, arrayRemove, serverTimestamp, friendlyError
 } from './firebase.js';
 import {
-  esc, safeUrl, money, debounce, computeProductPricing, buildWhatsAppUrl, icon
+  esc, safeUrl, money, debounce, sortSizes, computeProductPricing, buildWhatsAppUrl, icon
 } from './utils.js';
 import { renderHome, renderCatalog, renderProductDetail } from './views-shop.js';
 import {
@@ -49,9 +49,8 @@ function persistCart() {
   try { localStorage.setItem('xcmen_cart', JSON.stringify(state.cart)); } catch {}
 }
 
-// ---------- Helpers ----------
 function storeName() {
-  return (state.store?.storeName || 'XC MEN').trim() || 'XC MEN';
+  return (state.store?.storeName || 'XC Men').trim() || 'XC Men';
 }
 
 function fmtMoney(amount) {
@@ -112,7 +111,7 @@ document.getElementById('modal-overlay').addEventListener('click', (e) => {
   if (e.target.id === 'modal-overlay') closeModal();
 });
 
-// ---------- Cart State Operations ----------
+// ---------- Cart State & Quick-Add Size Picker ----------
 function addToCart(product, size, qty = 1) {
   const avail = Math.max(0, Number(product?.sizeStock?.[size] ?? 0));
   if (avail <= 0) {
@@ -132,7 +131,7 @@ function addToCart(product, size, qty = 1) {
       styleCode: (product.styleCode || '').toUpperCase(),
       title: product.title || '',
       colour: product.colour || 'Standard',
-      colourHex: product.colourHex || '#141619',
+      colourHex: product.colourHex || '#181818',
       category: product.categoryName || product.category || '',
       size,
       sku: product.sizeSkus?.[size] || '',
@@ -143,8 +142,64 @@ function addToCart(product, size, qty = 1) {
   }
   persistCart();
   updateHeaderCounts();
-  toast(`Added ${product.title} (${size}) to cart.`, 'success');
+  toast(`Added ${product.title} (${size}) to bag.`, 'success');
   return true;
+}
+
+function openQuickAddModal(productId) {
+  const p = state.products.find(x => x.id === productId);
+  if (!p) return;
+  const sizes = sortSizes(Object.keys(p.sizeStock || {}));
+  const inStockSizes = sizes.filter(sz => Number(p.sizeStock[sz] || 0) > 0);
+  if (!inStockSizes.length) {
+    toast('This product is currently out of stock.', 'warning');
+    return;
+  }
+  if (inStockSizes.length === 1) {
+    addToCart(p, inStockSizes[0], 1);
+    return;
+  }
+  const img = safeUrl((p.images || [])[0] || '');
+  const pricing = computeProductPricing(p, state.marketing);
+  let selected = inStockSizes[0];
+
+  openModal({
+    title: 'Select Size',
+    subtitle: `${(p.styleCode || '').toUpperCase()} · ${p.colour || 'Standard'}`,
+    body: `
+      <div style="display:flex;gap:12px;align-items:center;margin-bottom:16px">
+        ${img ? `<img src="${esc(img)}" alt="${esc(p.title)}" style="width:62px;height:76px;object-fit:cover;border-radius:10px;border:1px solid var(--border)" />` : ''}
+        <div style="min-width:0">
+          <div class="fw-600 clamp-2">${esc(p.title)}</div>
+          <div class="fw-700 tabular mt-1">${esc(fmtMoney(pricing.price))}</div>
+        </div>
+      </div>
+      <div class="size-select-grid" id="qa-sizes">
+        ${sizes.map(sz => {
+          const qty = Math.max(0, Number(p.sizeStock[sz] || 0));
+          return `<button type="button" class="pdp-size-btn ${sz === selected ? 'active' : ''}" data-qsz="${esc(sz)}" ${qty <= 0 ? 'disabled' : ''}>
+            <strong>${esc(sz)}</strong>
+            <small>${qty <= 0 ? 'Out' : (qty <= 5 ? `${qty} left` : 'In Stock')}</small>
+          </button>`;
+        }).join('')}
+      </div>`,
+    footer: `
+      <a href="#product/${esc(p.id)}" class="btn btn-outline" id="qa-details">View Details</a>
+      <button type="button" class="btn btn-primary" id="qa-confirm">${icon('cart', 17)} Add to Bag</button>
+    `,
+    onMount: (mb, mf) => {
+      mb.querySelectorAll('[data-qsz]').forEach(btn => {
+        btn.onclick = () => {
+          selected = btn.dataset.qsz;
+          mb.querySelectorAll('[data-qsz]').forEach(x => x.classList.toggle('active', x.dataset.qsz === selected));
+        };
+      });
+      mf.querySelector('#qa-details').onclick = closeModal;
+      mf.querySelector('#qa-confirm').onclick = () => {
+        if (addToCart(p, selected, 1)) closeModal();
+      };
+    }
+  });
 }
 
 function updateCartQty(productId, size, delta) {
@@ -166,7 +221,7 @@ function removeFromCart(productId, size) {
   updateHeaderCounts();
 }
 
-// ---------- Slide-Over Cart Drawer ----------
+// ---------- Slide-Over Bag Drawer ----------
 function openCartDrawer() {
   document.getElementById('cart-overlay').classList.remove('hidden');
   renderCartDrawerBody();
@@ -178,7 +233,7 @@ function closeCartDrawer() {
 
 function renderCartDrawerBody() {
   const sum = computeCartSummary(appApi, '', localStorage.getItem('xcmen_pin') || '');
-  document.getElementById('cart-drawer-title').textContent = `My Cart (${sum.itemCount})`;
+  document.getElementById('cart-drawer-title').textContent = `Shopping Bag (${sum.itemCount})`;
   const body = document.getElementById('cart-drawer-body');
   const foot = document.getElementById('cart-drawer-foot');
 
@@ -190,9 +245,9 @@ function renderCartDrawerBody() {
   }
 
   body.innerHTML = sum.items.map(it => `
-    <div style="display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--border-light)">
+    <div style="display:flex;gap:12px;padding:12px 0;border-bottom:1px solid var(--surface-low)">
       <a href="#product/${esc(it.productId)}" style="flex-shrink:0" data-cdlink>
-        ${it.image ? `<img src="${esc(it.image)}" alt="${esc(it.title)}" style="width:62px;height:76px;object-fit:cover;border-radius:3px" />` : `<div style="width:62px;height:76px;background:#f0f0f0;border-radius:3px"></div>`}
+        ${it.image ? `<img src="${esc(it.image)}" alt="${esc(it.title)}" style="width:64px;height:80px;object-fit:cover;border-radius:10px;border:1px solid var(--border)" />` : `<div style="width:64px;height:80px;background:var(--surface-low);border-radius:10px"></div>`}
       </a>
       <div style="min-width:0;flex:1">
         <a href="#product/${esc(it.productId)}" class="fw-600 text-sm clamp-2" data-cdlink>${esc(it.title)}</a>
@@ -219,10 +274,10 @@ function renderCartDrawerBody() {
     <div style="width:100%;display:grid;gap:8px">
       <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:700"><span>Estimated Total</span><span class="tabular">${esc(fmtMoney(sum.total))}</span></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        <a href="#cart" class="btn btn-outline" id="cd-view-cart">View Cart</a>
-        <button type="button" class="btn btn-orange" id="cd-checkout">Checkout</button>
+        <a href="#cart" class="btn btn-outline" id="cd-view-cart">View Bag</a>
+        <button type="button" class="btn btn-primary" id="cd-checkout">Checkout</button>
       </div>
-      ${waUrl ? `<a href="${esc(waUrl)}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-sm" style="width:100%">Order on WhatsApp</a>` : ''}
+      ${waUrl ? `<a href="${esc(waUrl)}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-sm" style="width:100%">${icon('chat', 15)} Order on WhatsApp</a>` : ''}
     </div>`;
 
   body.querySelectorAll('[data-cdlink]').forEach(a => a.onclick = closeCartDrawer);
@@ -280,7 +335,7 @@ async function toggleWishlist(productId, btnEl = null) {
     if (btnEl) {
       const nowActive = !active;
       btnEl.classList.toggle('active', nowActive);
-      btnEl.innerHTML = icon('heart', btnEl.id === 'pdp-wish' ? 17 : 16, nowActive);
+      btnEl.innerHTML = icon('heart', 18, nowActive);
     }
     updateHeaderCounts();
   } catch (err) {
@@ -288,7 +343,7 @@ async function toggleWishlist(productId, btnEl = null) {
   }
 }
 
-// ---------- Size Guide Modal (Reads settings/store.sizeGuide with default fallback) ----------
+// ---------- Size Guide Modal ----------
 function openSizeGuideModal() {
   const sg = state.store?.sizeGuide || DEFAULT_SIZE_GUIDE;
   const renderTable = (sec) => !sec ? '' : `
@@ -310,13 +365,13 @@ function openSizeGuideModal() {
   });
 }
 
-// ---------- Auth Modal (Login / Register / Reset / Google Sign-In) ----------
+// ---------- Auth Modal ----------
 function openAuthModal({ mode = 'login', onSuccess = null } = {}) {
   let tab = mode;
   const draw = () => {
     openModal({
       title: tab === 'register' ? `Create ${storeName()} Account` : (tab === 'reset' ? 'Reset Password' : `Login to ${storeName()}`),
-      subtitle: 'Get access to orders, wishlist, saved addresses & 7-day returns.',
+      subtitle: 'Orders, wishlist, saved addresses & strict 7-day returns.',
       body: `
         <div class="auth-tabs">
           <button type="button" class="auth-tab ${tab === 'login' ? 'active' : ''}" data-atab="login">Login</button>
@@ -333,7 +388,7 @@ function openAuthModal({ mode = 'login', onSuccess = null } = {}) {
             ${tab === 'register' ? `<div class="field"><label>Mobile Number *</label><input id="au-phone" type="tel" required placeholder="10-digit mobile" /></div>` : ''}
             <div class="field"><label>Email Address *</label><input id="au-email" type="email" required placeholder="you@example.com" /></div>
             <div class="field"><label>Password *</label><input id="au-pass" type="password" required minlength="6" placeholder="Minimum 6 characters" /></div>
-            <button type="submit" class="btn btn-orange btn-lg" style="width:100%" id="au-go">${tab === 'register' ? 'Create Account' : 'Login'}</button>
+            <button type="submit" class="btn btn-primary btn-lg" style="width:100%" id="au-go">${tab === 'register' ? 'Create Account' : 'Login'}</button>
           </form>
           ${tab === 'login' ? `<div style="text-align:right;margin-top:8px"><button type="button" class="text-xs text-brand fw-600" style="border:0;background:none" id="au-forgot">Forgot Password?</button></div>` : ''}
           <div class="auth-divider">OR</div>
@@ -341,10 +396,7 @@ function openAuthModal({ mode = 'login', onSuccess = null } = {}) {
         `}
       `,
       onMount: (mb) => {
-        const showErr = (msg) => {
-          const el = mb.querySelector('#auth-err');
-          el.textContent = msg; el.classList.remove('hidden');
-        };
+        const showErr = (msg) => { const el = mb.querySelector('#auth-err'); el.textContent = msg; el.classList.remove('hidden'); };
         mb.querySelectorAll('[data-atab]').forEach(b => b.onclick = () => { tab = b.dataset.atab; draw(); });
         mb.querySelector('#au-forgot')?.addEventListener('click', () => { tab = 'reset'; draw(); });
         mb.querySelector('#au-back')?.addEventListener('click', () => { tab = 'login'; draw(); });
@@ -353,11 +405,8 @@ function openAuthModal({ mode = 'login', onSuccess = null } = {}) {
           mb.querySelector('#au-go').onclick = async () => {
             const email = mb.querySelector('#au-email').value.trim();
             if (!email) return showErr('Enter your registered email address.');
-            try {
-              await sendPasswordResetEmail(auth, email);
-              toast('Password reset link sent to your email.', 'success');
-              closeModal();
-            } catch (err) { showErr(friendlyError(err)); }
+            try { await sendPasswordResetEmail(auth, email); toast('Password reset link sent.', 'success'); closeModal(); }
+            catch (err) { showErr(friendlyError(err)); }
           };
           return;
         }
@@ -408,7 +457,6 @@ async function ensureUserDoc(user, extra = {}) {
   const ref = doc(db, COLLECTIONS.users, user.uid);
   const snap = await getDoc(ref);
   if (!snap.exists()) {
-    // Strictly omit role/isAdmin/permissions/loyaltyPoints/totalSpent per firestore.rules
     const docData = {
       uid: user.uid,
       email: user.email || '',
@@ -440,7 +488,6 @@ async function signOutUser() {
   renderRoute();
 }
 
-// ---------- Ratings Helper ----------
 function getProductRating(productId) {
   const list = state.reviews.filter(r => r.productId === productId);
   if (!list.length) return { avg: 0, count: 0 };
@@ -448,45 +495,32 @@ function getProductRating(productId) {
   return { avg: sum / list.length, count: list.length };
 }
 
-// ---------- Dynamic Branding, Announcement Carousel, Category Strip & Footer ----------
-let annTimer = null;
-let annIdx = 0;
-
+// ---------- Infinite Announcement Marquee (Matching Mockup) ----------
 function renderAnnouncementBar() {
-  if (annTimer) { clearInterval(annTimer); annTimer = null; }
-  const host = document.getElementById('ann-bar-root');
-  const active = (state.homepage?.announcements || []).filter(a => a.active !== false && String(a.text || '').trim());
-  if (!active.length) { host.innerHTML = ''; return; }
-  const durSec = Math.max(2, Number(state.homepage?.announcementDurationSec || 4));
-  if (annIdx >= active.length) annIdx = 0;
+  const bar = document.getElementById('ann-bar-root');
+  const active = (state.homepage?.announcements || [])
+    .filter(a => a.active !== false && String(a.text || '').trim())
+    .map(a => String(a.text).trim());
 
-  host.innerHTML = `
-    <div class="ann-carousel" id="ann-car">
-      ${active.length > 1 ? `<button type="button" class="ann-arrow prev" id="ann-prev" aria-label="Previous announcement">&lsaquo;</button>` : ''}
-      <div class="ann-track" id="ann-track">${active.map(a => `<div class="ann-slide">${esc(a.text)}</div>`).join('')}</div>
-      ${active.length > 1 ? `<button type="button" class="ann-arrow next" id="ann-next" aria-label="Next announcement">&rsaquo;</button>` : ''}
-    </div>`;
+  if (!active.length) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
 
-  if (active.length > 1) {
-    const car = document.getElementById('ann-car');
-    const track = document.getElementById('ann-track');
-    let paused = false;
-    const go = (next) => {
-      annIdx = (next + active.length) % active.length;
-      track.scrollTo({ left: annIdx * track.clientWidth, behavior: 'smooth' });
-    };
-    document.getElementById('ann-prev').onclick = () => go(annIdx - 1);
-    document.getElementById('ann-next').onclick = () => go(annIdx + 1);
-    car.addEventListener('mouseenter', () => { paused = true; });
-    car.addEventListener('mouseleave', () => { paused = false; });
-    annTimer = setInterval(() => { if (!paused && track.clientWidth > 0) go(annIdx + 1); }, durSec * 1000);
-  }
+  // Repeat at least enough times so marquee scrolls seamlessly across wide viewports
+  const repeated = [];
+  while (repeated.length < Math.max(4, active.length * 2)) repeated.push(...active);
+  const trackItems = [...repeated, ...repeated]
+    .map(txt => `<span>${esc(txt)}</span><span class="marquee-dot" aria-hidden="true">·</span>`)
+    .join('');
+
+  bar.innerHTML = `<div class="marquee-mask"><div class="marquee-track">${trackItems}</div></div>`;
 }
 
+// ---------- Dynamic Branding & Footer ----------
 function applyBranding() {
   const name = storeName();
-  document.title = `${name} — Online Menswear Store`;
+  document.title = `${name} — Menswear Store`;
   document.getElementById('header-store-name').textContent = name;
+  document.getElementById('footer-brand-name').textContent = name;
   document.getElementById('maint-store-name').textContent = name;
   document.getElementById('footer-about').textContent = state.store.description || 'Modern menswear crafted for everyday confidence.';
   document.getElementById('footer-copy').textContent = `© ${new Date().getFullYear()} ${name}. All rights reserved.`;
@@ -501,17 +535,16 @@ function applyBranding() {
   document.getElementById('footer-contact').innerHTML = [
     st.supportPhone ? `Phone: <a href="tel:${esc(st.supportPhone)}" style="display:inline">${esc(st.supportPhone)}</a>` : '',
     st.supportEmail ? `Email: <a href="mailto:${esc(st.supportEmail)}" style="display:inline">${esc(st.supportEmail)}</a>` : '',
-    wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" style="color:#6ee7b7;font-weight:600;margin-top:4px">Chat on WhatsApp →</a>` : '',
-    st.supportHours ? `<div style="margin-top:4px;opacity:0.8">${esc(st.supportHours)}</div>` : ''
+    wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" style="color:#86efac;font-weight:600;margin-top:4px;display:inline-block">Chat on WhatsApp →</a>` : '',
+    st.supportHours ? `<div style="margin-top:4px;opacity:0.75">${esc(st.supportHours)}</div>` : ''
   ].filter(Boolean).join('<br/>') || 'Contact details coming soon.';
 
   document.getElementById('footer-address').innerHTML = [
     st.address ? esc(st.address) : `${esc(name)} Retail Store, Kerala, India`,
     st.gstNumber ? `GSTIN: <span class="mono">${esc(st.gstNumber)}</span>` : '',
-    `Shipping: ${esc(fmtMoney(st.flatShippingFee ?? 99))} Kerala · ${esc(fmtMoney(st.outsideKeralaShippingFee ?? 199))} outside Kerala`
+    `Shipping: ${esc(fmtMoney(st.flatShippingFee ?? 99))} Kerala · ${esc(fmtMoney(st.outsideKeralaShippingFee ?? 199))} outside`
   ].filter(Boolean).join('<br/>');
 
-  // Maintenance gate
   const gate = document.getElementById('maintenance-gate');
   gate.classList.toggle('hidden', !st.maintenanceMode);
   if (st.maintenanceMode) {
@@ -521,48 +554,28 @@ function applyBranding() {
   }
 }
 
-function renderCategoryStrip() {
-  const strip = document.getElementById('cat-strip');
-  const cats = state.categories;
-  if (!cats.length) {
-    strip.innerHTML = `<a href="#catalog" class="cat-chip"><div class="cat-chip-img">ALL</div><span>Shop All</span></a>`;
-    return;
-  }
-  strip.innerHTML = `
-    <a href="#catalog" class="cat-chip"><div class="cat-chip-img">ALL</div><span>All Styles</span></a>
-    ${cats.map(c => {
-      const img = safeUrl(c.imageUrl || c.image || '');
-      return `<a href="#catalog?cat=${encodeURIComponent(c.id)}" class="cat-chip">
-        <div class="cat-chip-img">${img ? `<img src="${esc(img)}" alt="${esc(c.name)}" />` : esc((c.name || 'X').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase())}</div>
-        <span>${esc(c.name)}</span>
-      </a>`;
-    }).join('')}`;
-}
-
 function updateHeaderCounts() {
   const cartQty = state.cart.reduce((s, it) => s + Number(it.quantity || 0), 0);
-  document.getElementById('cart-count').textContent = cartQty;
-  const mb = document.getElementById('mnav-cart-count');
-  mb.textContent = cartQty; mb.classList.toggle('hidden', cartQty <= 0);
+  const cb = document.getElementById('cart-count');
+  cb.textContent = cartQty;
+  cb.classList.toggle('hidden', cartQty <= 0);
 
   const wishQty = (state.userDoc?.wishlist || []).length;
-  const wc = document.getElementById('wish-count');
-  wc.textContent = wishQty; wc.classList.toggle('hidden', wishQty <= 0);
+  const wb = document.getElementById('wish-count');
+  wb.textContent = wishQty;
+  wb.classList.toggle('hidden', wishQty <= 0);
 }
 
 function updateHeaderUser() {
   const btn = document.getElementById('header-auth-btn');
   if (state.user) {
     const first = (state.userDoc?.name || state.user.displayName || state.user.email || 'Account').split(/[\s@]/)[0];
-    btn.textContent = `${first} ▾`;
-    btn.classList.add('signed-in');
+    btn.textContent = `${first}`;
   } else {
-    btn.textContent = 'Login';
-    btn.classList.remove('signed-in');
+    btn.textContent = 'Account';
   }
 }
 
-// Header Auth Dropdown
 document.getElementById('header-auth-btn').onclick = (e) => {
   e.stopPropagation();
   if (!state.user) { openAuthModal(); return; }
@@ -574,23 +587,23 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('#header-search-form')) document.getElementById('search-suggest').classList.add('hidden');
 });
 
-// Live Search Suggestions
+// Live Desktop Search Suggestions
 const deskSearch = document.getElementById('header-search-input');
 const suggestBox = document.getElementById('search-suggest');
 deskSearch.addEventListener('input', debounce(() => {
   const q = deskSearch.value.trim().toLowerCase();
   if (q.length < 2) { suggestBox.classList.add('hidden'); return; }
   const hits = state.products.filter(p => [p.title, p.styleCode, p.colour, p.categoryName, p.brandName].join(' ').toLowerCase().includes(q)).slice(0, 6);
-  if (!hits.length) { suggestBox.innerHTML = `<div class="suggest-item text-muted">No matches for "${esc(q)}"</div>`; }
+  if (!hits.length) suggestBox.innerHTML = `<div class="suggest-item text-muted">No matches for "${esc(q)}"</div>`;
   else {
     suggestBox.innerHTML = hits.map(p => {
       const img = safeUrl((p.images || [])[0] || '');
       const pr = computeProductPricing(p, state.marketing);
       return `<a href="#product/${esc(p.id)}" class="suggest-item" data-sug>
-        ${img ? `<img src="${esc(img)}" alt="" />` : `<div style="width:34px;height:42px;background:#eee"></div>`}
+        ${img ? `<img src="${esc(img)}" alt="" />` : `<div style="width:36px;height:46px;background:var(--surface-low);border-radius:6px"></div>`}
         <div style="min-width:0;flex:1">
           <div class="fw-600 truncate">${esc(p.title)}</div>
-          <div class="text-xs text-muted">${esc((p.styleCode || '').toUpperCase())} · ${esc(p.colour || '')} · <strong class="text-green">${esc(fmtMoney(pr.price))}</strong></div>
+          <div class="text-xs text-muted">${esc((p.styleCode || '').toUpperCase())} · ${esc(p.colour || '')} · <strong style="color:var(--ink)">${esc(fmtMoney(pr.price))}</strong></div>
         </div>
       </a>`;
     }).join('');
@@ -603,10 +616,6 @@ document.getElementById('header-search-form').onsubmit = (e) => {
   e.preventDefault();
   suggestBox.classList.add('hidden');
   navigate(`#catalog?q=${encodeURIComponent(deskSearch.value.trim())}`);
-};
-document.getElementById('mobile-search-form').onsubmit = (e) => {
-  e.preventDefault();
-  navigate(`#catalog?q=${encodeURIComponent(document.getElementById('mobile-search-input').value.trim())}`);
 };
 
 // ---------- Router ----------
@@ -632,6 +641,7 @@ const appApi = {
   closeModal,
   openAuthModal,
   openSizeGuideModal,
+  openQuickAddModal,
   openCartDrawer,
   addToCart,
   updateCartQty,
@@ -651,15 +661,13 @@ async function renderRoute() {
   if (!state.loaded) return;
   const { route, arg, queryParams } = parseHash();
 
-  // Highlight mobile nav
-  document.querySelectorAll('[data-mnav]').forEach(a => {
-    const key = a.dataset.mnav;
-    const isAct = (route === 'home' && key === 'home')
-      || (route === 'catalog' && key === 'catalog')
-      || (route === 'cart' && key === 'cart')
-      || (route === 'account' && ((queryParams.tab === 'wishlist' && key === 'wishlist') || ((queryParams.tab || 'orders') === 'orders' && key === 'orders')));
-    a.classList.toggle('active', isAct);
-  });
+  const activeNavKey = route === 'home' ? 'home'
+    : (['catalog', 'product'].includes(route) ? 'catalog'
+    : (route === 'account' && queryParams.tab === 'wishlist' ? 'wishlist'
+    : (['account', 'track'].includes(route) ? 'account' : '')));
+
+  document.querySelectorAll('[data-dnav]').forEach(el => el.classList.toggle('active', el.dataset.dnav === activeNavKey));
+  document.querySelectorAll('[data-mnav]').forEach(el => el.classList.toggle('active', el.dataset.mnav === activeNavKey));
 
   window.scrollTo(0, 0);
   if (route === 'catalog') await renderCatalog(root, { app: appApi, queryParams });
@@ -675,24 +683,17 @@ async function renderRoute() {
 
 window.addEventListener('hashchange', renderRoute);
 
-// ---------- Bootstrap & Live Firestore Listeners ----------
+// ---------- Bootstrap ----------
 async function init() {
   await setPersistence(auth, browserLocalPersistence).catch(() => {});
 
-  // Auth listener
   onAuthStateChanged(auth, async (user) => {
     state.user = user || null;
-    if (user) {
-      try { await ensureUserDoc(user); } catch {}
-    } else {
-      state.userDoc = null;
-      updateHeaderUser();
-      updateHeaderCounts();
-    }
+    if (user) { try { await ensureUserDoc(user); } catch {} }
+    else { state.userDoc = null; updateHeaderUser(); updateHeaderCounts(); }
     if (state.loaded && ['checkout', 'account', 'track'].includes(parseHash().route)) renderRoute();
   });
 
-  // Live CMS settings listeners
   onSnapshot(doc(db, COLLECTIONS.settings, 'store'), (snap) => {
     state.store = { ...DEFAULT_STORE_SETTINGS, ...(snap.exists() ? snap.data() : {}) };
     applyBranding();
@@ -714,7 +715,6 @@ async function init() {
     if (state.loaded && ['home', 'catalog', 'product'].includes(parseHash().route)) renderRoute();
   }, () => {});
 
-  // Load active public collections (no composite indexes; filter active==true per rules!)
   try {
     const [catSnap, brandSnap, prodSnap, zoneSnap, revSnap] = await Promise.all([
       getDocs(query(collection(db, COLLECTIONS.categories), where('active', '==', true))),
@@ -735,7 +735,6 @@ async function init() {
 
   applyBranding();
   renderAnnouncementBar();
-  renderCategoryStrip();
   updateHeaderCounts();
   state.loaded = true;
   await renderRoute();

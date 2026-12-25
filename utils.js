@@ -216,36 +216,49 @@ export function computeShippingFee(subtotal, stateName = '', pin = '', zones = [
   return inKerala ? Number(store.flatShippingFee ?? 99) : Number(store.outsideKeralaShippingFee ?? 199);
 }
 
-// Lightweight inline UI symbols
-const GLYPHS = {
-  search: '&#x2315;',
-  cart: '&#x1F6D2;',
-  heart: '&#x2661;',
-  heartFill: '&#x2665;',
-  user: '&#x25C9;',
-  star: '&#x2605;',
-  close: '&times;',
-  prev: '&#x2039;',
-  next: '&#x203A;',
-  check: '&#x2713;',
-  arrow: '&#x2192;',
-  truck: '&#x1F69A;',
-  shield: '&#x1F6E1;',
-  return: '&#x21BA;',
-  pin: '&#x1F4CD;',
-  bolt: '&#x26A1;',
-  ruler: '&#x1F4CF;',
-  chat: '&#x1F4AC;',
-  print: '&#x1F5A8;',
-  filter: '&#x2630;',
-  tag: '&#x1F3F7;'
+// Material Symbols Outlined icons matching mockup design
+const MAT_MAP = {
+  search: 'search',
+  cart: 'shopping_bag',
+  heart: 'favorite',
+  user: 'person',
+  star: 'star',
+  close: 'close',
+  prev: 'chevron_left',
+  next: 'chevron_right',
+  check: 'check',
+  arrow: 'arrow_forward',
+  truck: 'local_shipping',
+  shield: 'verified_user',
+  return: 'autorenew',
+  pin: 'location_on',
+  bolt: 'bolt',
+  ruler: 'straighten',
+  chat: 'chat',
+  print: 'print',
+  filter: 'tune',
+  tag: 'sell',
+  add: 'add',
+  newIn: 'new_releases'
 };
 
-export function icon(name, size = 15, filled = false) {
-  if (name === 'heart') {
-    const ch = filled ? GLYPHS.heartFill : GLYPHS.heart;
-    return `<span class="ui-ico" style="font-size:${size}px;line-height:1" aria-hidden="true">${ch}</span>`;
-  }
-  const ch = GLYPHS[name] || '';
-  return `<span class="ui-ico" style="font-size:${size}px;line-height:1" aria-hidden="true">${ch}</span>`;
+export function icon(name, size = 18, filled = false) {
+  const sym = MAT_MAP[name] || name;
+  return `<span class="material-symbols-outlined ${filled ? 'mat-fill' : ''}" style="font-size:${size}px" aria-hidden="true">${sym}</span>`;
+}
+
+export function categoryIcon(name = '') {
+  const s = String(name || '').toLowerCase();
+  if (s.includes('shirt') && !s.includes('t-shirt') && !s.includes('tshirt')) return 'styler';
+  if (s.includes('t-shirt') || s.includes('tshirt') || s.includes('tee') || s.includes('polo')) return 'apparel';
+  if (s.includes('hoodie') || s.includes('sweat')) return 'dry_cleaning';
+  if (s.includes('jacket') || s.includes('coat') || s.includes('outer')) return 'checkroom';
+  if (s.includes('jean') || s.includes('denim') || s.includes('pant') || s.includes('trouser') || s.includes('chino')) return 'hiking';
+  if (s.includes('short')) return 'directions_run';
+  if (s.includes('sock') || s.includes('shoe') || s.includes('sneaker')) return 'footprint';
+  if (s.includes('under') || s.includes('brief') || s.includes('inner')) return 'laundry';
+  if (s.includes('sport') || s.includes('gym') || s.includes('active')) return 'fitness_center';
+  if (s.includes('watch')) return 'watch';
+  if (s.includes('bag') || s.includes('wallet')) return 'wallet';
+  return 'checkroom';
 }

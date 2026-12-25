@@ -142,7 +142,7 @@ function buildCartWaUrl(sum, app) {
   );
 }
 
-// ---------- Cart Page (2-Col Flipkart Style) ----------
+// ---------- Cart Page (2-Col Editorial Style) ----------
 export async function renderCartPage(root, { app }) {
   const { state, fmtMoney } = app;
   const savedPin = localStorage.getItem('xcmen_pin') || '';
@@ -180,7 +180,7 @@ export async function renderCartPage(root, { app }) {
                 <span style="margin-left:6px"><span class="swatch-dot" style="background:${esc(it.colourHex)}"></span>${esc(it.colour)}</span>
                 <span style="margin-left:6px">Size: <strong>${esc(it.size)}</strong></span>
               </div>
-              <div class="prod-price-row mt-1">
+              <div class="prod-price-line mt-1">
                 <span class="price-val">${esc(fmtMoney(it.unitPrice * it.quantity))}</span>
                 ${it.mrp > it.unitPrice ? `<span class="price-mrp">${esc(fmtMoney(it.mrp * it.quantity))}</span>` : ''}
                 ${it.avail <= 0 ? `<span class="badge badge-red">Out of stock</span>` : (it.avail < it.quantity ? `<span class="badge badge-amber">Only ${it.avail} left</span>` : '')}

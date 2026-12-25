@@ -37,7 +37,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
 export const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyAV7EED0T_6Ss7GBub3LcdTUjTKBO2Z2uio",
+  apiKey: "AIzaSyAV7EED0T_6Ss7GBub3LcdTUjTKBOZ2uio",
   authDomain: "us-fabi-store.firebaseapp.com",
   projectId: "us-fabi-store",
   storageBucket: "us-fabi-store.firebasestorage.app",

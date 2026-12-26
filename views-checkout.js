@@ -351,6 +351,7 @@ export async function renderCheckout(root, { app }) {
                   <div class="field"><label>City / Town *</label><input id="ck-city" /></div>
                   <div class="field"><label>State *</label><select id="ck-state">${INDIAN_STATES.map(s => `<option ${s === 'Kerala' ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
                   <div class="field"><label>6-Digit PIN Code *</label><input id="ck-pin" inputmode="numeric" maxlength="6" placeholder="682001" /><small id="ck-pin-hint" class="text-xs text-muted"></small></div>
+                  <div class="field hidden" id="ck-place-wrap"><label>Area / Post Office</label><select id="ck-place"></select></div>
                   <div class="field" style="justify-content:flex-end"><label class="check-label"><input type="checkbox" id="ck-save-addr" checked /> Save to my account</label></div>
                 </div>` : ''}
 
@@ -472,12 +473,16 @@ export async function renderCheckout(root, { app }) {
       const pin = e.target.value.replace(/\D/g, '').slice(0, 6);
       if (e.target.value !== pin) e.target.value = pin;
       const hint = root.querySelector('#ck-pin-hint');
+      const placeWrap = root.querySelector('#ck-place-wrap');
+      const placeSel = root.querySelector('#ck-place');
       if (pin.length < 6) {
         if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = ''; }
+        if (placeWrap) placeWrap.classList.add('hidden');
+        if (placeSel) placeSel.innerHTML = '';
         return;
       }
       const seq = ++ckPinSeq;
-      if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Looking up city & state…'; }
+      if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Checking PIN directory…'; }
       const meta = await lookupPostalPin(pin);
       if (seq !== ckPinSeq) return;
       if (meta.valid) {
@@ -488,10 +493,27 @@ export async function renderCheckout(root, { app }) {
         if (stateEl && normSt && [...stateEl.options].some(o => o.value === normSt)) {
           stateEl.value = normSt;
         }
-        if (hint) { hint.className = 'text-xs text-green'; hint.textContent = `${meta.district || meta.city}, ${meta.state}`; }
+        const places = Array.isArray(meta.places) ? meta.places : [];
+        if (placeWrap && placeSel) {
+          if (places.length > 1) {
+            placeSel.innerHTML = places.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+            placeWrap.classList.remove('hidden');
+          } else {
+            placeSel.innerHTML = places.length ? `<option value="${esc(places[0])}">${esc(places[0])}</option>` : '';
+            placeWrap.classList.add('hidden');
+          }
+        }
+        if (hint) {
+          hint.className = 'text-xs text-green';
+          hint.textContent = places.length === 1
+            ? `${places[0]} · ${meta.district || meta.city}, ${meta.state}`
+            : `${meta.district || meta.city}, ${meta.state}${places.length > 1 ? ` · ${places.length} areas` : ''}`;
+        }
       } else if (!meta.apiOk) {
+        if (placeWrap) placeWrap.classList.add('hidden');
         if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Offline PIN check'; }
       } else {
+        if (placeWrap) placeWrap.classList.add('hidden');
         if (hint) { hint.className = 'text-xs text-red'; hint.textContent = meta.error || 'PIN not found'; }
       }
       refreshSummaryInPlace(root.querySelector('#ck-state')?.value || 'Kerala', pin, meta);
@@ -517,11 +539,13 @@ export async function renderCheckout(root, { app }) {
       const btn = e.currentTarget;
       let addr = chosenAddr;
       if (!addr) {
+        const pickedArea = root.querySelector('#ck-place')?.value.trim() || '';
         addr = {
           name: root.querySelector('#ck-name')?.value.trim() || '',
           phone: root.querySelector('#ck-phone')?.value.trim() || '',
           line1: root.querySelector('#ck-line1')?.value.trim() || '',
           line2: root.querySelector('#ck-line2')?.value.trim() || '',
+          ...(pickedArea ? { area: pickedArea } : {}),
           city: root.querySelector('#ck-city')?.value.trim() || '',
           state: root.querySelector('#ck-state')?.value || 'Kerala',
           pincode: root.querySelector('#ck-pin')?.value.trim() || ''
@@ -787,6 +811,7 @@ export async function renderAccount(root, { app, queryParams = {} }) {
           <div class="field"><label>City *</label><input id="na-city" /></div>
           <div class="field"><label>State *</label><select id="na-state">${INDIAN_STATES.map(s => `<option ${s === 'Kerala' ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
           <div class="field"><label>PIN Code *</label><input id="na-pin" inputmode="numeric" maxlength="6" placeholder="682016" /><small id="na-pin-hint" class="text-xs text-muted"></small></div>
+          <div class="field hidden" id="na-place-wrap"><label>Area / Post Office</label><select id="na-place"></select></div>
         </div>`,
       footer: `<button type="button" class="btn btn-outline" id="na-c">Cancel</button><button type="button" class="btn btn-primary" id="na-s">Save Address</button>`,
       onMount: (mb, mf) => {
@@ -795,9 +820,16 @@ export async function renderAccount(root, { app, queryParams = {} }) {
           const pin = e.target.value.replace(/\D/g, '').slice(0, 6);
           if (e.target.value !== pin) e.target.value = pin;
           const hint = mb.querySelector('#na-pin-hint');
-          if (pin.length < 6) { if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = ''; } return; }
+          const placeWrap = mb.querySelector('#na-place-wrap');
+          const placeSel = mb.querySelector('#na-place');
+          if (pin.length < 6) {
+            if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = ''; }
+            if (placeWrap) placeWrap.classList.add('hidden');
+            if (placeSel) placeSel.innerHTML = '';
+            return;
+          }
           const seq = ++naPinSeq;
-          if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Looking up city & state…'; }
+          if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Checking PIN directory…'; }
           const meta = await lookupPostalPin(pin);
           if (seq !== naPinSeq) return;
           if (meta.valid) {
@@ -805,20 +837,39 @@ export async function renderAccount(root, { app, queryParams = {} }) {
             const normSt = normalizeIndianState(meta.state);
             const stateEl = mb.querySelector('#na-state');
             if (stateEl && normSt && [...stateEl.options].some(o => o.value === normSt)) stateEl.value = normSt;
-            if (hint) { hint.className = 'text-xs text-green'; hint.textContent = `${meta.district || meta.city}, ${meta.state}`; }
+            const places = Array.isArray(meta.places) ? meta.places : [];
+            if (placeWrap && placeSel) {
+              if (places.length > 1) {
+                placeSel.innerHTML = places.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+                placeWrap.classList.remove('hidden');
+              } else {
+                placeSel.innerHTML = places.length ? `<option value="${esc(places[0])}">${esc(places[0])}</option>` : '';
+                placeWrap.classList.add('hidden');
+              }
+            }
+            if (hint) {
+              hint.className = 'text-xs text-green';
+              hint.textContent = places.length === 1
+                ? `${places[0]} · ${meta.district || meta.city}, ${meta.state}`
+                : `${meta.district || meta.city}, ${meta.state}${places.length > 1 ? ` · ${places.length} areas` : ''}`;
+            }
           } else if (!meta.apiOk) {
+            if (placeWrap) placeWrap.classList.add('hidden');
             if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Offline check'; }
           } else {
+            if (placeWrap) placeWrap.classList.add('hidden');
             if (hint) { hint.className = 'text-xs text-red'; hint.textContent = meta.error || 'PIN not found'; }
           }
         });
         mf.querySelector('#na-c').onclick = app.closeModal;
         mf.querySelector('#na-s').onclick = async () => {
+          const pickedArea = mb.querySelector('#na-place')?.value.trim() || '';
           const a = {
             name: mb.querySelector('#na-name').value.trim(),
             phone: mb.querySelector('#na-phone').value.trim(),
             line1: mb.querySelector('#na-line1').value.trim(),
             line2: mb.querySelector('#na-line2').value.trim(),
+            ...(pickedArea ? { area: pickedArea } : {}),
             city: mb.querySelector('#na-city').value.trim(),
             state: mb.querySelector('#na-state').value,
             pincode: mb.querySelector('#na-pin').value.trim()

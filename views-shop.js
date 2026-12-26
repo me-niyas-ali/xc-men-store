@@ -770,7 +770,11 @@ export async function renderProductDetail(root, { app, productId }) {
       if (!res.serviceable) { out.className = 'text-xs mt-2 text-red fw-600'; out.textContent = res.message; return; }
       out.className = 'text-xs mt-2 text-green fw-600';
       const fallbackNote = !meta.apiOk ? ' (offline check)' : '';
-      out.textContent = `${res.message}${fallbackNote} · Shipping: ${fmtMoney(res.fee)} (Free above ${fmtMoney(res.freeThreshold)})`;
+      const places = Array.isArray(meta.places) ? meta.places : [];
+      const areaNote = places.length > 1
+        ? `<div class="text-xs text-muted mt-1" style="font-weight:400" title="${esc(places.join(', '))}">Areas (${places.length}): ${esc(places.slice(0, 4).join(', '))}${places.length > 4 ? ` +${places.length - 4} more` : ''}</div>`
+        : '';
+      out.innerHTML = `${esc(res.message)}${esc(fallbackNote)} · Shipping: ${esc(fmtMoney(res.fee))} (Free above ${esc(fmtMoney(res.freeThreshold))})${areaNote}`;
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Check'; }
     }

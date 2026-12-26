@@ -187,74 +187,67 @@ export function normalizeIndianState(raw = '') {
   return exact || s;
 }
 
-const PIN_CACHE_KEY = 'xcmen_pin_meta_v1';
-const PIN_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const pinMemCache = new Map();
+const pinShardCache = new Map();
+const PIN_BASE_URL = new URL('./data/pins/', import.meta.url);
+const VALID_PIN_PREFIXES = new Set(['11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','30','31','32','33','34','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','56','57','58','59','60','61','62','63','64','67','68','69','70','71','72','73','74','75','76','77','78','79','80','81','82','83','84','85','90']);
 
 function readPinCache(pin) {
-  if (pinMemCache.has(pin)) return pinMemCache.get(pin);
-  try {
-    const raw = JSON.parse(localStorage.getItem(PIN_CACHE_KEY) || '{}');
-    const hit = raw?.[pin];
-    if (hit && Date.now() - Number(hit.ts || 0) < PIN_CACHE_TTL_MS) {
-      pinMemCache.set(pin, hit.data);
-      return hit.data;
-    }
-  } catch {}
-  return null;
+  return pinMemCache.get(pin) || null;
 }
 
-function writePinCache(pin, data) {
-  pinMemCache.set(pin, data);
+async function loadPinShard(prefix) {
+  if (!VALID_PIN_PREFIXES.has(prefix)) return {};
+  if (pinShardCache.has(prefix)) return pinShardCache.get(prefix);
   try {
-    const raw = JSON.parse(localStorage.getItem(PIN_CACHE_KEY) || '{}');
-    raw[pin] = { ts: Date.now(), data };
-    const keys = Object.keys(raw);
-    if (keys.length > 200) {
-      keys.sort((a, b) => (raw[a].ts || 0) - (raw[b].ts || 0)).slice(0, keys.length - 200).forEach(k => delete raw[k]);
+    const res = await fetch(`${PIN_BASE_URL}${prefix}.json`);
+    if (res.status === 404) {
+      pinShardCache.set(prefix, {});
+      return {};
     }
-    localStorage.setItem(PIN_CACHE_KEY, JSON.stringify(raw));
-  } catch {}
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const map = data && typeof data === 'object' ? data : {};
+    pinShardCache.set(prefix, map);
+    return map;
+  } catch {
+    return null;
+  }
 }
 
-export async function lookupPostalPin(rawPin, timeoutMs = 3500) {
+export async function lookupPostalPin(rawPin) {
   const pin = String(rawPin || '').trim().replace(/\s+/g, '');
   if (!/^\d{6}$/.test(pin)) {
-    return { valid: false, apiOk: false, pin, error: 'Enter a valid 6-digit PIN code.' };
+    return { valid: false, apiOk: false, pin, places: [], error: 'Enter a valid 6-digit PIN code.' };
   }
-  const cached = readPinCache(pin);
+  const cached = pinMemCache.get(pin);
   if (cached) return cached;
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
-    const row = Array.isArray(json) ? json[0] : null;
-    if (!row || row.Status !== 'Success' || !Array.isArray(row.PostOffice) || !row.PostOffice.length) {
-      const invalid = { valid: false, apiOk: true, pin, error: 'PIN code not found in India Post directory.' };
-      writePinCache(pin, invalid);
-      return invalid;
-    }
-    const po = row.PostOffice.find(x => String(x.DeliveryStatus || '').toLowerCase() === 'delivery') || row.PostOffice[0];
-    const data = {
-      valid: true,
-      apiOk: true,
-      pin,
-      postOffice: String(po.Name || '').trim(),
-      city: String(po.District || po.Block || po.Region || '').trim(),
-      district: String(po.District || '').trim(),
-      region: po.Region && po.Region !== 'NA' ? String(po.Region).trim() : '',
-      state: normalizeIndianState(po.State || '')
-    };
-    writePinCache(pin, data);
-    return data;
-  } catch {
-    return { valid: null, apiOk: false, pin, error: 'Postal lookup unavailable — using offline zone check.' };
-  } finally {
-    clearTimeout(timer);
+  const shard = await loadPinShard(pin.slice(0, 2));
+  if (shard === null) {
+    return { valid: null, apiOk: false, pin, places: [], error: 'PIN directory unavailable — using offline zone check.' };
   }
+  const row = shard[pin];
+  if (!Array.isArray(row)) {
+    const invalid = { valid: false, apiOk: true, source: 'local', pin, places: [], error: 'PIN code not found in India Post directory.' };
+    pinMemCache.set(pin, invalid);
+    return invalid;
+  }
+  const [rawDist = '', rawState = '', rawPlaces = []] = row;
+  const places = Array.isArray(rawPlaces) ? rawPlaces.filter(Boolean) : [];
+  const data = {
+    valid: true,
+    apiOk: true,
+    source: 'local',
+    pin,
+    postOffice: places[0] || '',
+    places,
+    city: String(rawDist || '').trim(),
+    district: String(rawDist || '').trim(),
+    state: normalizeIndianState(rawState || '')
+  };
+  pinMemCache.set(pin, data);
+  return data;
 }
 
 export function checkPincode(rawPin, zones = [], store = {}, pinMeta = null) {

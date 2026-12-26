@@ -9,7 +9,7 @@ import {
 } from './firebase.js';
 import {
   esc, safeUrl, icon, categoryIcon, fmtDate, sortSizes, totalStockOf,
-  computeProductPricing, checkPincode, buildWhatsAppUrl
+  computeProductPricing, checkPincode, lookupPostalPin, buildWhatsAppUrl
 } from './utils.js';
 
 // ---------- Product Card (Exact Mockup Design) ----------
@@ -750,15 +750,30 @@ export async function renderProductDetail(root, { app, productId }) {
   root.querySelector('#pdp-add-cart').onclick = () => addSelected(false);
   root.querySelector('#pdp-buy-now').onclick = () => addSelected(true);
 
-  const runPinCheck = () => {
-    const pin = root.querySelector('#pdp-pin-input').value.trim();
+  const runPinCheck = async () => {
+    const pin = root.querySelector('#pdp-pin-input').value.trim().replace(/\s+/g, '');
     const out = root.querySelector('#pdp-pin-result');
-    const res = checkPincode(pin, state.shippingZones, state.store);
-    if (!res.valid) { out.className = 'text-xs mt-2 text-red'; out.textContent = res.message; return; }
-    localStorage.setItem('xcmen_pin', pin);
-    if (!res.serviceable) { out.className = 'text-xs mt-2 text-red fw-600'; out.textContent = res.message; return; }
-    out.className = 'text-xs mt-2 text-green fw-600';
-    out.textContent = `${res.message} · Shipping: ${fmtMoney(res.fee)} (Free above ${fmtMoney(res.freeThreshold)})`;
+    const btn = root.querySelector('#pdp-pin-btn');
+    if (!/^\d{6}$/.test(pin)) {
+      out.className = 'text-xs mt-2 text-red';
+      out.textContent = 'Enter a valid 6-digit PIN code.';
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = '…'; }
+    out.className = 'text-xs mt-2 text-muted';
+    out.textContent = 'Checking PIN…';
+    try {
+      const meta = await lookupPostalPin(pin);
+      const res = checkPincode(pin, state.shippingZones, state.store, meta);
+      if (!res.valid) { out.className = 'text-xs mt-2 text-red fw-600'; out.textContent = res.message; return; }
+      localStorage.setItem('xcmen_pin', pin);
+      if (!res.serviceable) { out.className = 'text-xs mt-2 text-red fw-600'; out.textContent = res.message; return; }
+      out.className = 'text-xs mt-2 text-green fw-600';
+      const fallbackNote = !meta.apiOk ? ' (offline check)' : '';
+      out.textContent = `${res.message}${fallbackNote} · Shipping: ${fmtMoney(res.fee)} (Free above ${fmtMoney(res.freeThreshold)})`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Check'; }
+    }
   };
   root.querySelector('#pdp-pin-btn').onclick = runPinCheck;
   root.querySelector('#pdp-pin-input').onkeydown = (e) => { if (e.key === 'Enter') runPinCheck(); };

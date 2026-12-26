@@ -3,11 +3,11 @@
 export const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', '3XL', '4XL', 'FS'];
 
 export const INDIAN_STATES = [
-  'Kerala', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
-  'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jammu and Kashmir',
-  'Jharkhand', 'Karnataka', 'Ladakh', 'Madhya Pradesh', 'Maharashtra', 'Manipur',
-  'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan',
-  'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal'
+  'Kerala', 'Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar',
+  'Chandigarh', 'Chhattisgarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat',
+  'Haryana', 'Himachal Pradesh', 'Jammu and Kashmir', 'Jharkhand', 'Karnataka', 'Ladakh', 'Lakshadweep',
+  'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Puducherry',
+  'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal'
 ];
 
 export function esc(str) {
@@ -159,55 +159,191 @@ export function computeProductPricing(product, marketing) {
   return { price: base, originalPrice: mrp > base ? mrp : 0, discountPct: pctOff, flashName: '' };
 }
 
-export function checkPincode(rawPin, zones = [], store = {}) {
+const STATE_ALIASES = {
+  'pondicherry': 'Puducherry',
+  'orissa': 'Odisha',
+  'uttaranchal': 'Uttarakhand',
+  'nct of delhi': 'Delhi',
+  'new delhi': 'Delhi',
+  'delhi': 'Delhi',
+  'jammu & kashmir': 'Jammu and Kashmir',
+  'j&k': 'Jammu and Kashmir',
+  'andaman & nicobar islands': 'Andaman and Nicobar Islands',
+  'andaman & nicobar': 'Andaman and Nicobar Islands',
+  'dadra & nagar haveli': 'Dadra and Nagar Haveli and Daman and Diu',
+  'dadra and nagar haveli': 'Dadra and Nagar Haveli and Daman and Diu',
+  'daman & diu': 'Dadra and Nagar Haveli and Daman and Diu',
+  'daman and diu': 'Dadra and Nagar Haveli and Daman and Diu',
+  'telengana': 'Telangana',
+  'westbengal': 'West Bengal'
+};
+
+export function normalizeIndianState(raw = '') {
+  const s = String(raw || '').trim().replace(/\s+/g, ' ');
+  if (!s) return '';
+  const low = s.toLowerCase();
+  if (STATE_ALIASES[low]) return STATE_ALIASES[low];
+  const exact = INDIAN_STATES.find(st => st.toLowerCase() === low);
+  return exact || s;
+}
+
+const PIN_CACHE_KEY = 'xcmen_pin_meta_v1';
+const PIN_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const pinMemCache = new Map();
+
+function readPinCache(pin) {
+  if (pinMemCache.has(pin)) return pinMemCache.get(pin);
+  try {
+    const raw = JSON.parse(localStorage.getItem(PIN_CACHE_KEY) || '{}');
+    const hit = raw?.[pin];
+    if (hit && Date.now() - Number(hit.ts || 0) < PIN_CACHE_TTL_MS) {
+      pinMemCache.set(pin, hit.data);
+      return hit.data;
+    }
+  } catch {}
+  return null;
+}
+
+function writePinCache(pin, data) {
+  pinMemCache.set(pin, data);
+  try {
+    const raw = JSON.parse(localStorage.getItem(PIN_CACHE_KEY) || '{}');
+    raw[pin] = { ts: Date.now(), data };
+    const keys = Object.keys(raw);
+    if (keys.length > 200) {
+      keys.sort((a, b) => (raw[a].ts || 0) - (raw[b].ts || 0)).slice(0, keys.length - 200).forEach(k => delete raw[k]);
+    }
+    localStorage.setItem(PIN_CACHE_KEY, JSON.stringify(raw));
+  } catch {}
+}
+
+export async function lookupPostalPin(rawPin, timeoutMs = 3500) {
   const pin = String(rawPin || '').trim().replace(/\s+/g, '');
   if (!/^\d{6}$/.test(pin)) {
-    return { valid: false, serviceable: false, message: 'Enter a valid 6-digit PIN code.' };
+    return { valid: false, apiOk: false, pin, error: 'Enter a valid 6-digit PIN code.' };
   }
+  const cached = readPinCache(pin);
+  if (cached) return cached;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    const row = Array.isArray(json) ? json[0] : null;
+    if (!row || row.Status !== 'Success' || !Array.isArray(row.PostOffice) || !row.PostOffice.length) {
+      const invalid = { valid: false, apiOk: true, pin, error: 'PIN code not found in India Post directory.' };
+      writePinCache(pin, invalid);
+      return invalid;
+    }
+    const po = row.PostOffice.find(x => String(x.DeliveryStatus || '').toLowerCase() === 'delivery') || row.PostOffice[0];
+    const data = {
+      valid: true,
+      apiOk: true,
+      pin,
+      postOffice: String(po.Name || '').trim(),
+      city: String(po.District || po.Block || po.Region || '').trim(),
+      district: String(po.District || '').trim(),
+      region: po.Region && po.Region !== 'NA' ? String(po.Region).trim() : '',
+      state: normalizeIndianState(po.State || '')
+    };
+    writePinCache(pin, data);
+    return data;
+  } catch {
+    return { valid: null, apiOk: false, pin, error: 'Postal lookup unavailable — using offline zone check.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function checkPincode(rawPin, zones = [], store = {}, pinMeta = null) {
+  const pin = String(rawPin || '').trim().replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(pin)) {
+    return { valid: false, serviceable: false, rule: 'Invalid Format', message: 'Enter a valid 6-digit PIN code.' };
+  }
+  const meta = pinMeta || readPinCache(pin);
+  if (meta && meta.apiOk && meta.valid === false) {
+    return { valid: false, serviceable: false, rule: 'Invalid PIN', pinMeta: meta, message: meta.error || 'PIN code not found in India Post directory.' };
+  }
+
   const active = (zones || []).filter(z => z.active !== false);
+  const metaState = normalizeIndianState(meta?.state || '');
+  const metaDist = String(meta?.district || meta?.city || '').trim().toLowerCase();
+  const inferredKerala = /^(67|68|69)/.test(pin);
+  const stateForMatch = metaState || (inferredKerala ? normalizeIndianState(store.homeState || 'Kerala') : '');
+  const stateLow = stateForMatch.toLowerCase();
+
+  const hasPins = (z) => (z.supportedPins || []).length > 0;
+  const hasDists = (z) => (z.districts || []).length > 0;
+  const hasStates = (z) => (z.states || []).length > 0;
+  const hasBlocked = (z) => (z.blockedPins || []).length > 0;
+
   const blocked = active.find(z => (z.blockedPins || []).map(String).includes(pin));
   if (blocked) {
-    return { valid: true, serviceable: false, zone: blocked, message: `Not serviceable for PIN ${pin}.` };
+    return { valid: true, serviceable: false, zone: blocked, rule: 'Blocked PIN', pinMeta: meta, message: `Not serviceable for PIN ${pin}.` };
   }
-  const match = active.find(z => (z.supportedPins || []).map(String).includes(pin))
-    || active.find(z => !(z.supportedPins || []).length);
 
+  let match = null;
+  let rule = '';
+  const exactPin = active.find(z => (z.supportedPins || []).map(String).includes(pin));
+  if (exactPin) { match = exactPin; rule = 'Exact PIN'; }
+  if (!match && metaDist) {
+    const distMatch = active.find(z => (z.districts || []).some(d => String(d || '').trim().toLowerCase() === metaDist));
+    if (distMatch) { match = distMatch; rule = 'District'; }
+  }
+  if (!match && stateLow) {
+    const stateMatch = active.find(z => (z.states || []).some(s => normalizeIndianState(s).toLowerCase() === stateLow));
+    if (stateMatch) { match = stateMatch; rule = 'State'; }
+  }
+  if (!match) {
+    const catchAll = active.find(z => !hasPins(z) && !hasDists(z) && !hasStates(z) && !hasBlocked(z));
+    if (catchAll) { match = catchAll; rule = 'All-India Zone'; }
+  }
+
+  const locLabel = [meta?.district || meta?.city, metaState].filter(Boolean).join(', ');
   if (match) {
     const eta = match.eta || '3–7 business days';
     return {
       valid: true,
       serviceable: true,
       zone: match,
+      rule,
+      pinMeta: meta,
       fee: Number(match.shippingFee ?? store.flatShippingFee ?? 99),
       freeThreshold: Number(match.freeThreshold ?? store.freeShippingThreshold ?? 1499),
       eta,
-      message: `Delivery available • Est. ${eta}`
+      message: `Delivery available${locLabel ? ` to ${locLabel}` : ''} • Est. ${eta}`
     };
   }
 
-  const keralaPin = /^(67|68|69)/.test(pin);
+  const keralaPin = metaState ? metaState.toLowerCase() === normalizeIndianState(store.homeState || 'Kerala').toLowerCase() : inferredKerala;
   const fee = keralaPin ? Number(store.flatShippingFee ?? 99) : Number(store.outsideKeralaShippingFee ?? 199);
   const eta = keralaPin ? '2–4 business days' : '4–7 business days';
   return {
     valid: true,
     serviceable: true,
     zone: null,
+    rule: 'Store Default',
+    pinMeta: meta,
     fee,
     freeThreshold: Number(store.freeShippingThreshold ?? 1499),
     eta,
     isKerala: keralaPin,
-    message: `Delivery available (${keralaPin ? 'Kerala' : 'Rest of India'}) • Est. ${eta}`
+    message: `Delivery available (${locLabel || (keralaPin ? 'Kerala' : 'Rest of India')}) • Est. ${eta}`
   };
 }
 
-export function computeShippingFee(subtotal, stateName = '', pin = '', zones = [], store = {}) {
+export function computeShippingFee(subtotal, stateName = '', pin = '', zones = [], store = {}, pinMeta = null) {
   const freeAt = Number(store.freeShippingThreshold ?? 1499);
-  const home = String(store.homeState || 'Kerala').trim().toLowerCase();
-  const inKerala = String(stateName || '').trim().toLowerCase() === home
-    || (!stateName && /^(67|68|69)/.test(String(pin || '').trim()));
+  const home = normalizeIndianState(store.homeState || 'Kerala').toLowerCase();
+  const resolvedState = normalizeIndianState(stateName || pinMeta?.state || readPinCache(String(pin || '').trim())?.state || '');
+  const inKerala = resolvedState
+    ? resolvedState.toLowerCase() === home
+    : /^(67|68|69)/.test(String(pin || '').trim());
 
   if (pin && /^\d{6}$/.test(String(pin).trim())) {
-    const info = checkPincode(pin, zones, store);
+    const info = checkPincode(pin, zones, store, pinMeta);
     if (info.zone) {
       return info.freeThreshold > 0 && subtotal >= info.freeThreshold ? 0 : info.fee;
     }

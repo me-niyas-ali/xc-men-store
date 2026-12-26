@@ -15,7 +15,7 @@ import {
 import {
   esc, safeUrl, icon, fmtDate, generateOrderId, interpolate, buildWhatsAppUrl,
   badgeClassForOrder, getReturnWindowInfo, computeProductPricing, checkPincode,
-  computeShippingFee, INDIAN_STATES
+  computeShippingFee, lookupPostalPin, normalizeIndianState, INDIAN_STATES
 } from './utils.js';
 import { renderProductCard, bindProductCardActions } from './views-shop.js';
 
@@ -350,11 +350,11 @@ export async function renderCheckout(root, { app }) {
                   <div class="field col-span-2"><label>Landmark (Optional)</label><input id="ck-line2" placeholder="Near landmark" /></div>
                   <div class="field"><label>City / Town *</label><input id="ck-city" /></div>
                   <div class="field"><label>State *</label><select id="ck-state">${INDIAN_STATES.map(s => `<option ${s === 'Kerala' ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-                  <div class="field"><label>6-Digit PIN Code *</label><input id="ck-pin" maxlength="6" placeholder="682001" /></div>
+                  <div class="field"><label>6-Digit PIN Code *</label><input id="ck-pin" inputmode="numeric" maxlength="6" placeholder="682001" /><small id="ck-pin-hint" class="text-xs text-muted"></small></div>
                   <div class="field" style="justify-content:flex-end"><label class="check-label"><input type="checkbox" id="ck-save-addr" checked /> Save to my account</label></div>
                 </div>` : ''}
 
-              ${pinCheck && !pinCheck.serviceable ? `<div class="alert alert-red mt-2">${esc(pinCheck.message)}</div>` : (pinCheck && pinCheck.valid ? `<div class="alert alert-green mt-2">${esc(pinCheck.message)}</div>` : '')}
+              <div id="ck-pin-banner">${pinCheck && !pinCheck.serviceable ? `<div class="alert alert-red mt-2">${esc(pinCheck.message)}</div>` : (pinCheck && pinCheck.valid ? `<div class="alert alert-green mt-2">${esc(pinCheck.message)}</div>` : '')}</div>
             </div>
           </div>
 
@@ -428,18 +428,75 @@ export async function renderCheckout(root, { app }) {
             </div>
             <div class="price-line"><span>Subtotal (${sum.itemCount})</span><span class="tabular">${esc(fmtMoney(sum.subtotal))}</span></div>
             ${sum.couponDiscount > 0 ? `<div class="price-line text-green"><span>Coupon (${esc(sum.couponCode)})</span><span class="tabular">−${esc(fmtMoney(sum.couponDiscount))}</span></div>` : ''}
-            <div class="price-line"><span>Shipping (${esc(activeState || 'India')})</span><span class="tabular ${sum.shippingFee === 0 ? 'text-green fw-600' : ''}">${sum.shippingFee === 0 ? 'FREE' : esc(fmtMoney(sum.shippingFee))}</span></div>
-            ${sum.taxAmount > 0 ? `<div class="price-line"><span>GST (${Number(state.store.taxRate || 0)}%)</span><span class="tabular">${esc(fmtMoney(sum.taxAmount))}</span></div>` : ''}
-            <div class="price-total"><span>Total Payable</span><span class="tabular">${esc(fmtMoney(sum.total))}</span></div>
+            <div class="price-line"><span id="ck-ship-label">Shipping (${esc(activeState || 'India')})</span><span id="ck-ship-val" class="tabular ${sum.shippingFee === 0 ? 'text-green fw-600' : ''}">${sum.shippingFee === 0 ? 'FREE' : esc(fmtMoney(sum.shippingFee))}</span></div>
+            ${sum.taxAmount > 0 ? `<div class="price-line"><span>GST (${Number(state.store.taxRate || 0)}%)</span><span id="ck-gst-val" class="tabular">${esc(fmtMoney(sum.taxAmount))}</span></div>` : ''}
+            <div class="price-total"><span>Total Payable</span><span id="ck-total-val" class="tabular">${esc(fmtMoney(sum.total))}</span></div>
             ${waUrl ? `<a href="${esc(waUrl)}" target="_blank" rel="noopener" class="btn btn-whatsapp" style="width:100%">${icon('chat', 14)} Need Help? Order on WhatsApp</a>` : ''}
           </div>
         </aside>
       </div>
     `;
 
+    const refreshSummaryInPlace = (stVal, pinVal, meta = null) => {
+      const nextSum = computeCartSummary(app, stVal, pinVal);
+      const lbl = root.querySelector('#ck-ship-label');
+      const sVal = root.querySelector('#ck-ship-val');
+      const gVal = root.querySelector('#ck-gst-val');
+      const tVal = root.querySelector('#ck-total-val');
+      if (lbl) lbl.textContent = `Shipping (${stVal || 'India'})`;
+      if (sVal) {
+        sVal.textContent = nextSum.shippingFee === 0 ? 'FREE' : fmtMoney(nextSum.shippingFee);
+        sVal.className = `tabular ${nextSum.shippingFee === 0 ? 'text-green fw-600' : ''}`;
+      }
+      if (gVal && nextSum.taxAmount > 0) gVal.textContent = fmtMoney(nextSum.taxAmount);
+      if (tVal) tVal.textContent = fmtMoney(nextSum.total);
+      const banner = root.querySelector('#ck-pin-banner');
+      if (banner && pinVal && /^\d{6}$/.test(pinVal)) {
+        const res = checkPincode(pinVal, state.shippingZones, state.store, meta);
+        banner.innerHTML = !res.valid || !res.serviceable
+          ? `<div class="alert alert-red mt-2">${esc(res.message)}</div>`
+          : `<div class="alert alert-green mt-2">${esc(res.message)}${meta && !meta.apiOk ? ' (offline check)' : ''}</div>`;
+      } else if (banner && !pinVal) {
+        banner.innerHTML = '';
+      }
+    };
+
     root.querySelectorAll('[name="ck-addr"]').forEach(el => el.onchange = () => { selectedAddrIdx = Number(el.value); draw(); });
     root.querySelectorAll('[name="ck-pay"]').forEach(el => el.onchange = () => { payMethod = el.value; draw(); });
-    root.querySelector('#ck-state')?.addEventListener('change', draw);
+    root.querySelector('#ck-state')?.addEventListener('change', (e) => {
+      refreshSummaryInPlace(e.target.value, root.querySelector('#ck-pin')?.value.trim() || '');
+    });
+
+    let ckPinSeq = 0;
+    root.querySelector('#ck-pin')?.addEventListener('input', async (e) => {
+      const pin = e.target.value.replace(/\D/g, '').slice(0, 6);
+      if (e.target.value !== pin) e.target.value = pin;
+      const hint = root.querySelector('#ck-pin-hint');
+      if (pin.length < 6) {
+        if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = ''; }
+        return;
+      }
+      const seq = ++ckPinSeq;
+      if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Looking up city & state…'; }
+      const meta = await lookupPostalPin(pin);
+      if (seq !== ckPinSeq) return;
+      if (meta.valid) {
+        const cityEl = root.querySelector('#ck-city');
+        const stateEl = root.querySelector('#ck-state');
+        if (cityEl && meta.city) cityEl.value = meta.city;
+        const normSt = normalizeIndianState(meta.state);
+        if (stateEl && normSt && [...stateEl.options].some(o => o.value === normSt)) {
+          stateEl.value = normSt;
+        }
+        if (hint) { hint.className = 'text-xs text-green'; hint.textContent = `${meta.district || meta.city}, ${meta.state}`; }
+      } else if (!meta.apiOk) {
+        if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Offline PIN check'; }
+      } else {
+        if (hint) { hint.className = 'text-xs text-red'; hint.textContent = meta.error || 'PIN not found'; }
+      }
+      refreshSummaryInPlace(root.querySelector('#ck-state')?.value || 'Kerala', pin, meta);
+    });
+
     root.querySelector('#ck-copy-upi')?.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(state.store.upiId); app.toast('UPI ID copied!', 'success'); }
       catch { app.toast('Copy failed — select UPI ID manually.', 'warning'); }
@@ -474,19 +531,26 @@ export async function renderCheckout(root, { app }) {
         }
       }
 
-      const pinRes = checkPincode(addr.pincode, state.shippingZones, state.store);
+      const prevBtnLabel = btn.textContent;
+      const restoreBtn = () => { btn.disabled = false; btn.textContent = prevBtnLabel; };
+      btn.disabled = true; btn.textContent = 'Validating PIN…';
+      const pinMeta = await lookupPostalPin(addr.pincode);
+      const pinRes = checkPincode(addr.pincode, state.shippingZones, state.store, pinMeta);
       if (!pinRes.valid || !pinRes.serviceable) {
+        restoreBtn();
         return app.toast(pinRes.message || 'PIN code is not serviceable.', 'error');
       }
 
       const utr = payMethod === 'UPI' ? (root.querySelector('#ck-utr')?.value.trim() || '') : '';
       if (payMethod === 'UPI' && utr.length < 6) {
+        restoreBtn();
         return app.toast('Please enter a valid UPI UTR / transaction reference number.', 'warning');
       }
 
       // Check cart availability against live cache
       const oosItem = sum.items.find(it => it.avail < it.quantity);
       if (oosItem) {
+        restoreBtn();
         return app.toast(`"${oosItem.title}" (${oosItem.size}) only has ${oosItem.avail} unit(s) in stock.`, 'error');
       }
 
@@ -722,10 +786,32 @@ export async function renderAccount(root, { app, queryParams = {} }) {
           <div class="field col-span-2"><label>Landmark</label><input id="na-line2" /></div>
           <div class="field"><label>City *</label><input id="na-city" /></div>
           <div class="field"><label>State *</label><select id="na-state">${INDIAN_STATES.map(s => `<option ${s === 'Kerala' ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-          <div class="field"><label>PIN Code *</label><input id="na-pin" maxlength="6" /></div>
+          <div class="field"><label>PIN Code *</label><input id="na-pin" inputmode="numeric" maxlength="6" placeholder="682016" /><small id="na-pin-hint" class="text-xs text-muted"></small></div>
         </div>`,
       footer: `<button type="button" class="btn btn-outline" id="na-c">Cancel</button><button type="button" class="btn btn-primary" id="na-s">Save Address</button>`,
       onMount: (mb, mf) => {
+        let naPinSeq = 0;
+        mb.querySelector('#na-pin')?.addEventListener('input', async (e) => {
+          const pin = e.target.value.replace(/\D/g, '').slice(0, 6);
+          if (e.target.value !== pin) e.target.value = pin;
+          const hint = mb.querySelector('#na-pin-hint');
+          if (pin.length < 6) { if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = ''; } return; }
+          const seq = ++naPinSeq;
+          if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Looking up city & state…'; }
+          const meta = await lookupPostalPin(pin);
+          if (seq !== naPinSeq) return;
+          if (meta.valid) {
+            if (meta.city) mb.querySelector('#na-city').value = meta.city;
+            const normSt = normalizeIndianState(meta.state);
+            const stateEl = mb.querySelector('#na-state');
+            if (stateEl && normSt && [...stateEl.options].some(o => o.value === normSt)) stateEl.value = normSt;
+            if (hint) { hint.className = 'text-xs text-green'; hint.textContent = `${meta.district || meta.city}, ${meta.state}`; }
+          } else if (!meta.apiOk) {
+            if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Offline check'; }
+          } else {
+            if (hint) { hint.className = 'text-xs text-red'; hint.textContent = meta.error || 'PIN not found'; }
+          }
+        });
         mf.querySelector('#na-c').onclick = app.closeModal;
         mf.querySelector('#na-s').onclick = async () => {
           const a = {

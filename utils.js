@@ -104,11 +104,25 @@ export function buildWhatsAppUrl(phone, text) {
 
 export function badgeClassForOrder(status) {
   const s = String(status || '').toLowerCase();
-  if (['delivered', 'verified', 'paid', 'approved', 'completed'].includes(s)) return 'badge-green';
+  if (['delivered', 'verified', 'paid', 'approved', 'completed', 'resolved'].includes(s)) return 'badge-green';
   if (['shipped', 'confirmed', 'in progress'].includes(s)) return 'badge-blue';
-  if (['pending', 'awaiting verification', 'requested'].includes(s)) return 'badge-amber';
+  if (['pending', 'awaiting verification', 'requested', 'open'].includes(s)) return 'badge-amber';
   if (['cancelled', 'rejected', 'rto'].includes(s)) return 'badge-red';
   return 'badge-grey';
+}
+
+export function isPendingCancelRequest(order) {
+  return String(order?.status || '').toLowerCase() !== 'cancelled'
+    && ['requested', 'pending'].includes(String(order?.cancellationRequest?.status || '').toLowerCase());
+}
+
+export function effectivePaymentStatus(order) {
+  const paySt = String(order?.paymentStatus || '').trim();
+  const lowPay = paySt.toLowerCase();
+  if (String(order?.status || '').toLowerCase() === 'cancelled' && !order?.paymentVerified && ['pending', 'awaiting verification', ''].includes(lowPay)) {
+    return 'Cancelled';
+  }
+  return paySt || (String(order?.paymentMethod || '').toUpperCase() === 'UPI' ? 'Awaiting Verification' : 'Pending');
 }
 
 export function getReturnWindowInfo(order, days = 7) {

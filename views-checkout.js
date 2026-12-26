@@ -13,8 +13,9 @@ import {
   query, where, serverTimestamp, friendlyError
 } from './firebase.js';
 import {
-  esc, safeUrl, icon, fmtDate, generateOrderId, interpolate, buildWhatsAppUrl,
-  badgeClassForOrder, getReturnWindowInfo, computeProductPricing, checkPincode,
+  esc, safeUrl, icon, toDate, fmtDate, generateOrderId, interpolate, buildWhatsAppUrl,
+  badgeClassForOrder, isPendingCancelRequest, effectivePaymentStatus,
+  getReturnWindowInfo, computeProductPricing, checkPincode,
   computeShippingFee, lookupPostalPin, normalizeIndianState, INDIAN_STATES
 } from './utils.js';
 import { renderProductCard, bindProductCardActions } from './views-shop.js';
@@ -672,7 +673,16 @@ function renderOrderConfirmed(root, order, app) {
       <div style="text-align:center;margin-bottom:20px">
         <span class="badge badge-green" style="font-size:13px;padding:6px 14px">${icon('check', 14)} ORDER PLACED</span>
         <h1 style="margin:10px 0 4px;font-size:24px">Thank you, ${esc(order.customerName)}!</h1>
-        <p class="text-muted" style="margin:0">Order ID: <strong class="mono">${esc(order.orderNumber)}</strong> · ${esc(fmtDate(order.createdAtMs, true))}</p>
+        <p class="text-muted" style="margin:0;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap">
+          <span>Order ID:</span>
+          <span class="order-id-copy-wrap">
+            <strong class="mono" style="color:var(--ink)">${esc(order.orderNumber)}</strong>
+            <button type="button" class="order-copy-btn no-print" id="oc-copy-id" aria-label="Copy Order ID" title="Copy Order ID">
+              <span class="material-symbols-outlined" style="font-size:15px" aria-hidden="true">content_copy</span>
+            </button>
+          </span>
+          <span>· ${esc(fmtDate(order.createdAtMs, true))}</span>
+        </p>
       </div>
       <div class="alert ${order.paymentMethod === 'UPI' ? 'alert-amber' : 'alert-info'}">
         ${order.paymentMethod === 'UPI'
@@ -698,6 +708,41 @@ function renderOrderConfirmed(root, order, app) {
       </div>
     </div>`;
   root.querySelector('#oc-print').onclick = () => window.print();
+  const copyBtn = root.querySelector('#oc-copy-id');
+  if (copyBtn) {
+    copyBtn.onclick = async () => {
+      const value = String(order.orderNumber || '');
+      let ok = false;
+      try {
+        await navigator.clipboard.writeText(value);
+        ok = true;
+      } catch {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = value;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand('copy');
+          ta.remove();
+        } catch {}
+      }
+      if (ok) {
+        copyBtn.classList.add('copied');
+        copyBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:15px" aria-hidden="true">check</span>`;
+        app.toast(`Copied Order ID: ${value}`, 'success');
+        setTimeout(() => {
+          if (document.body.contains(copyBtn)) {
+            copyBtn.classList.remove('copied');
+            copyBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size:15px" aria-hidden="true">content_copy</span>`;
+          }
+        }, 1800);
+      } else {
+        app.toast('Could not copy Order ID.', 'warning');
+      }
+    };
+  }
 }
 
 // ---------- Account Page (Orders, Wishlist, Addresses, Profile, Support) ----------
@@ -780,19 +825,138 @@ export async function renderAccount(root, { app, queryParams = {} }) {
 
   if (tab === 'addresses') {
     const list = Array.isArray(state.userDoc?.addresses) ? [...state.userDoc.addresses] : [];
+    const openAddressModal = (existingIdx = null) => {
+      const isEdit = existingIdx !== null && list[existingIdx];
+      const existing = isEdit ? list[existingIdx] : {};
+      const selState = normalizeIndianState(existing.state || 'Kerala');
+      app.openModal({
+        title: isEdit ? 'Edit Delivery Address' : 'Add Delivery Address',
+        body: `
+          <div class="form-grid">
+            <div class="field"><label>Name *</label><input id="na-name" value="${esc(isEdit ? (existing.name || '') : (state.userDoc?.name || ''))}" /></div>
+            <div class="field"><label>Phone *</label><input id="na-phone" value="${esc(isEdit ? (existing.phone || '') : (state.userDoc?.phone || ''))}" /></div>
+            <div class="field col-span-2"><label>Address Line 1 *</label><input id="na-line1" value="${esc(existing.line1 || '')}" /></div>
+            <div class="field col-span-2"><label>Landmark</label><input id="na-line2" value="${esc(existing.line2 || '')}" /></div>
+            <div class="field"><label>City *</label><input id="na-city" value="${esc(existing.city || '')}" /></div>
+            <div class="field"><label>State *</label><select id="na-state">${INDIAN_STATES.map(s => `<option ${s === selState ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+            <div class="field"><label>PIN Code *</label><input id="na-pin" inputmode="numeric" maxlength="6" placeholder="682016" value="${esc(existing.pincode || '')}" /><small id="na-pin-hint" class="text-xs text-muted"></small></div>
+            <div class="field hidden" id="na-place-wrap"><label>Area / Post Office</label><select id="na-place"></select></div>
+          </div>`,
+        footer: `<button type="button" class="btn btn-outline" id="na-c">Cancel</button><button type="button" class="btn btn-primary" id="na-s">${isEdit ? 'Save Changes' : 'Save Address'}</button>`,
+        onMount: (mb, mf) => {
+          let naPinSeq = 0;
+          const resolvePin = async (rawPin, { updateCityState = true, preferredArea = '' } = {}) => {
+            const pin = String(rawPin || '').replace(/\D/g, '').slice(0, 6);
+            const hint = mb.querySelector('#na-pin-hint');
+            const placeWrap = mb.querySelector('#na-place-wrap');
+            const placeSel = mb.querySelector('#na-place');
+            if (pin.length < 6) {
+              if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = ''; }
+              if (placeWrap) placeWrap.classList.add('hidden');
+              if (placeSel) placeSel.innerHTML = '';
+              return;
+            }
+            const seq = ++naPinSeq;
+            if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Checking PIN directory…'; }
+            const meta = await lookupPostalPin(pin);
+            if (seq !== naPinSeq) return;
+            if (meta.valid) {
+              if (updateCityState) {
+                if (meta.city) mb.querySelector('#na-city').value = meta.city;
+                const normSt = normalizeIndianState(meta.state);
+                const stateEl = mb.querySelector('#na-state');
+                if (stateEl && normSt && [...stateEl.options].some(o => o.value === normSt)) stateEl.value = normSt;
+              }
+              const places = Array.isArray(meta.places) ? meta.places : [];
+              if (placeWrap && placeSel) {
+                if (places.length > 1) {
+                  placeSel.innerHTML = places.map(p => `<option value="${esc(p)}" ${p === preferredArea ? 'selected' : ''}>${esc(p)}</option>`).join('');
+                  if (preferredArea && places.includes(preferredArea)) placeSel.value = preferredArea;
+                  placeWrap.classList.remove('hidden');
+                } else {
+                  placeSel.innerHTML = places.length ? `<option value="${esc(places[0])}">${esc(places[0])}</option>` : '';
+                  placeWrap.classList.add('hidden');
+                }
+              }
+              if (hint) {
+                hint.className = 'text-xs text-green';
+                hint.textContent = places.length === 1
+                  ? `${places[0]} · ${meta.district || meta.city}, ${meta.state}`
+                  : `${meta.district || meta.city}, ${meta.state}${places.length > 1 ? ` · ${places.length} areas` : ''}`;
+              }
+            } else if (!meta.apiOk) {
+              if (placeWrap) placeWrap.classList.add('hidden');
+              if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Offline check'; }
+            } else {
+              if (placeWrap) placeWrap.classList.add('hidden');
+              if (hint) { hint.className = 'text-xs text-red'; hint.textContent = meta.error || 'PIN not found'; }
+            }
+          };
+
+          mb.querySelector('#na-pin')?.addEventListener('input', (e) => {
+            const pin = e.target.value.replace(/\D/g, '').slice(0, 6);
+            if (e.target.value !== pin) e.target.value = pin;
+            resolvePin(pin, { updateCityState: true });
+          });
+
+          if (isEdit && /^\d{6}$/.test(String(existing.pincode || ''))) {
+            resolvePin(existing.pincode, { updateCityState: false, preferredArea: existing.area || '' });
+          }
+
+          mf.querySelector('#na-c').onclick = app.closeModal;
+          mf.querySelector('#na-s').onclick = async () => {
+            const pickedArea = mb.querySelector('#na-place')?.value.trim() || '';
+            const a = {
+              name: mb.querySelector('#na-name').value.trim(),
+              phone: mb.querySelector('#na-phone').value.trim(),
+              line1: mb.querySelector('#na-line1').value.trim(),
+              line2: mb.querySelector('#na-line2').value.trim(),
+              ...(pickedArea ? { area: pickedArea } : {}),
+              city: mb.querySelector('#na-city').value.trim(),
+              state: mb.querySelector('#na-state').value,
+              pincode: mb.querySelector('#na-pin').value.trim()
+            };
+            if (!a.name || !a.phone || !a.line1 || !a.city || !/^\d{6}$/.test(a.pincode)) {
+              return app.toast('Fill required fields with a valid 6-digit PIN.', 'warning');
+            }
+            const saveBtn = mf.querySelector('#na-s');
+            saveBtn.disabled = true;
+            saveBtn.textContent = 'Saving…';
+            try {
+              if (isEdit) list[existingIdx] = a;
+              else list.push(a);
+              await updateDoc(doc(db, COLLECTIONS.users, state.user.uid), { addresses: list, updatedAt: serverTimestamp() });
+              if (state.userDoc) state.userDoc.addresses = list;
+              app.closeModal();
+              app.toast(isEdit ? 'Address updated.' : 'Address saved.', 'success');
+              renderAccount(root, { app, queryParams });
+            } catch (err) {
+              app.toast(friendlyError(err), 'error');
+              saveBtn.disabled = false;
+              saveBtn.textContent = isEdit ? 'Save Changes' : 'Save Address';
+            }
+          };
+        }
+      });
+    };
+
     panel.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:10px;flex-wrap:wrap">
         <h2 style="margin:0;font-size:18px">Saved Addresses (${list.length})</h2>
         <button type="button" class="btn btn-sm btn-primary" id="addr-add-btn">+ Add Address</button>
       </div>
       ${list.length ? list.map((a, i) => `
-        <div class="addr-option" style="justify-content:space-between;cursor:default">
-          <div>
+        <div class="addr-option" style="justify-content:space-between;align-items:flex-start;flex-wrap:wrap;cursor:default">
+          <div style="min-width:0;flex:1">
             <strong>${esc(a.name)}</strong> · <span class="text-xs text-muted">${esc(a.phone)}</span>
-            <div class="text-sm text-secondary">${esc(a.line1)}${a.line2 ? `, ${esc(a.line2)}` : ''}, ${esc(a.city)}, ${esc(a.state)} — <span class="mono">${esc(a.pincode)}</span></div>
+            <div class="text-sm text-secondary">${esc(a.line1)}${a.line2 ? `, ${esc(a.line2)}` : ''}${a.area ? `, ${esc(a.area)}` : ''}, ${esc(a.city)}, ${esc(a.state)} — <span class="mono">${esc(a.pincode)}</span></div>
           </div>
-          <button type="button" class="btn btn-sm btn-danger-outline" data-adel="${i}">Delete</button>
+          <div class="btn-row" style="flex-shrink:0">
+            <button type="button" class="btn btn-sm btn-outline" data-aedit="${i}">Edit</button>
+            <button type="button" class="btn btn-sm btn-danger-outline" data-adel="${i}">Delete</button>
+          </div>
         </div>`).join('') : `<p class="text-sm text-muted">No saved addresses yet.</p>`}`;
+    panel.querySelectorAll('[data-aedit]').forEach(btn => btn.onclick = () => openAddressModal(Number(btn.dataset.aedit)));
     panel.querySelectorAll('[data-adel]').forEach(btn => btn.onclick = async () => {
       list.splice(Number(btn.dataset.adel), 1);
       await updateDoc(doc(db, COLLECTIONS.users, state.user.uid), { addresses: list, updatedAt: serverTimestamp() });
@@ -800,92 +964,7 @@ export async function renderAccount(root, { app, queryParams = {} }) {
       app.toast('Address removed.', 'success');
       renderAccount(root, { app, queryParams });
     });
-    panel.querySelector('#addr-add-btn').onclick = () => app.openModal({
-      title: 'Add Delivery Address',
-      body: `
-        <div class="form-grid">
-          <div class="field"><label>Name *</label><input id="na-name" value="${esc(state.userDoc?.name || '')}" /></div>
-          <div class="field"><label>Phone *</label><input id="na-phone" value="${esc(state.userDoc?.phone || '')}" /></div>
-          <div class="field col-span-2"><label>Address Line 1 *</label><input id="na-line1" /></div>
-          <div class="field col-span-2"><label>Landmark</label><input id="na-line2" /></div>
-          <div class="field"><label>City *</label><input id="na-city" /></div>
-          <div class="field"><label>State *</label><select id="na-state">${INDIAN_STATES.map(s => `<option ${s === 'Kerala' ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-          <div class="field"><label>PIN Code *</label><input id="na-pin" inputmode="numeric" maxlength="6" placeholder="682016" /><small id="na-pin-hint" class="text-xs text-muted"></small></div>
-          <div class="field hidden" id="na-place-wrap"><label>Area / Post Office</label><select id="na-place"></select></div>
-        </div>`,
-      footer: `<button type="button" class="btn btn-outline" id="na-c">Cancel</button><button type="button" class="btn btn-primary" id="na-s">Save Address</button>`,
-      onMount: (mb, mf) => {
-        let naPinSeq = 0;
-        mb.querySelector('#na-pin')?.addEventListener('input', async (e) => {
-          const pin = e.target.value.replace(/\D/g, '').slice(0, 6);
-          if (e.target.value !== pin) e.target.value = pin;
-          const hint = mb.querySelector('#na-pin-hint');
-          const placeWrap = mb.querySelector('#na-place-wrap');
-          const placeSel = mb.querySelector('#na-place');
-          if (pin.length < 6) {
-            if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = ''; }
-            if (placeWrap) placeWrap.classList.add('hidden');
-            if (placeSel) placeSel.innerHTML = '';
-            return;
-          }
-          const seq = ++naPinSeq;
-          if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Checking PIN directory…'; }
-          const meta = await lookupPostalPin(pin);
-          if (seq !== naPinSeq) return;
-          if (meta.valid) {
-            if (meta.city) mb.querySelector('#na-city').value = meta.city;
-            const normSt = normalizeIndianState(meta.state);
-            const stateEl = mb.querySelector('#na-state');
-            if (stateEl && normSt && [...stateEl.options].some(o => o.value === normSt)) stateEl.value = normSt;
-            const places = Array.isArray(meta.places) ? meta.places : [];
-            if (placeWrap && placeSel) {
-              if (places.length > 1) {
-                placeSel.innerHTML = places.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
-                placeWrap.classList.remove('hidden');
-              } else {
-                placeSel.innerHTML = places.length ? `<option value="${esc(places[0])}">${esc(places[0])}</option>` : '';
-                placeWrap.classList.add('hidden');
-              }
-            }
-            if (hint) {
-              hint.className = 'text-xs text-green';
-              hint.textContent = places.length === 1
-                ? `${places[0]} · ${meta.district || meta.city}, ${meta.state}`
-                : `${meta.district || meta.city}, ${meta.state}${places.length > 1 ? ` · ${places.length} areas` : ''}`;
-            }
-          } else if (!meta.apiOk) {
-            if (placeWrap) placeWrap.classList.add('hidden');
-            if (hint) { hint.className = 'text-xs text-muted'; hint.textContent = 'Offline check'; }
-          } else {
-            if (placeWrap) placeWrap.classList.add('hidden');
-            if (hint) { hint.className = 'text-xs text-red'; hint.textContent = meta.error || 'PIN not found'; }
-          }
-        });
-        mf.querySelector('#na-c').onclick = app.closeModal;
-        mf.querySelector('#na-s').onclick = async () => {
-          const pickedArea = mb.querySelector('#na-place')?.value.trim() || '';
-          const a = {
-            name: mb.querySelector('#na-name').value.trim(),
-            phone: mb.querySelector('#na-phone').value.trim(),
-            line1: mb.querySelector('#na-line1').value.trim(),
-            line2: mb.querySelector('#na-line2').value.trim(),
-            ...(pickedArea ? { area: pickedArea } : {}),
-            city: mb.querySelector('#na-city').value.trim(),
-            state: mb.querySelector('#na-state').value,
-            pincode: mb.querySelector('#na-pin').value.trim()
-          };
-          if (!a.name || !a.phone || !a.line1 || !a.city || !/^\d{6}$/.test(a.pincode)) {
-            return app.toast('Fill required fields with a valid 6-digit PIN.', 'warning');
-          }
-          list.push(a);
-          await updateDoc(doc(db, COLLECTIONS.users, state.user.uid), { addresses: list, updatedAt: serverTimestamp() });
-          if (state.userDoc) state.userDoc.addresses = list;
-          app.closeModal();
-          app.toast('Address saved.', 'success');
-          renderAccount(root, { app, queryParams });
-        };
-      }
-    });
+    panel.querySelector('#addr-add-btn').onclick = () => openAddressModal(null);
     return;
   }
 
@@ -912,23 +991,38 @@ export async function renderAccount(root, { app, queryParams = {} }) {
     return;
   }
 
-  // Default: MY ORDERS
+  // Default: MY ORDERS (Paginated — max 5 orders per page, newest first)
   const [ordSnap, retSnap] = await Promise.all([
     getDocs(query(collection(db, COLLECTIONS.orders), where('userId', '==', state.user.uid))),
     getDocs(query(collection(db, COLLECTIONS.returns), where('userId', '==', state.user.uid)))
   ]);
-  const orders = ordSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  const orders = ordSnap.docs
+    .map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
   const returns = retSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const retDays = Number(state.store.returnWindowDays ?? 7);
+  const MY_ORDERS_PER_PAGE = 5;
+  const requestedPage = Number(queryParams.page || 1);
+  const totalPages = Math.max(1, Math.ceil(orders.length / MY_ORDERS_PER_PAGE));
+  const currentPage = Math.min(Math.max(1, Number.isFinite(requestedPage) ? requestedPage : 1), totalPages);
+  const startIdx = (currentPage - 1) * MY_ORDERS_PER_PAGE;
+  const pageOrders = orders.slice(startIdx, startIdx + MY_ORDERS_PER_PAGE);
 
-  panel.innerHTML = `<h2 style="margin:0 0 14px;font-size:18px">My Orders (${orders.length})</h2>
-    ${orders.length ? orders.map(o => {
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:14px">
+      <h2 style="margin:0;font-size:18px">My Orders (${orders.length})</h2>
+      ${orders.length ? `<span class="text-xs text-muted">Showing ${startIdx + 1}–${Math.min(startIdx + MY_ORDERS_PER_PAGE, orders.length)} of ${orders.length}</span>` : ''}
+    </div>
+    ${pageOrders.length ? pageOrders.map(o => {
       const stages = ['Pending', 'Confirmed', 'Shipped', 'Delivered'];
       const curIdx = stages.indexOf(o.status);
       const retWin = getReturnWindowInfo(o, retDays);
       const ordRet = returns.find(r => r.orderId === o.id);
       const ship = o.shipment || {};
-      const canCancel = o.status === 'Pending' && !o.cancellationRequest;
+      const effPay = effectivePaymentStatus(o);
+      const cancelPending = isPendingCancelRequest(o);
+      const cancelDeclined = String(o.status || '').toLowerCase() !== 'cancelled' && String(o.cancellationRequest?.status || '').toLowerCase() === 'declined';
+      const canCancel = o.status === 'Pending' && !cancelPending && !cancelDeclined;
       return `
         <div class="order-card">
           <div class="order-card-head">
@@ -937,11 +1031,17 @@ export async function renderAccount(root, { app, queryParams = {} }) {
               <span class="text-xs text-muted" style="margin-left:8px">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-              <span class="badge ${badgeClassForOrder(o.paymentStatus)}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
+              ${cancelPending ? `<span class="badge badge-amber">Cancellation Requested</span>` : ''}
+              ${cancelDeclined ? `<span class="badge badge-grey">Cancellation Declined</span>` : ''}
+              <span class="badge ${badgeClassForOrder(effPay)}">${esc(o.paymentMethod || 'COD')} · ${esc(effPay)}</span>
               <span class="badge ${badgeClassForOrder(o.status)}">${esc(o.status || 'Pending')}</span>
             </div>
           </div>
           <div class="order-card-body">
+            ${cancelPending ? `
+              <div class="alert alert-amber text-xs">
+                <strong>Cancellation Requested</strong> — Our team is reviewing your request${o.cancellationRequest?.reason ? ` (${esc(o.cancellationRequest.reason)})` : ''}.
+              </div>` : ''}
             ${curIdx >= 0 ? `
               <div class="order-stepper">
                 ${stages.map((st, idx) => `<div class="ord-step ${idx < curIdx ? 'done' : (idx === curIdx ? 'current' : '')}"><div class="ord-step-dot">${idx <= curIdx ? '✓' : idx + 1}</div>${st}</div>`).join('')}
@@ -963,14 +1063,31 @@ export async function renderAccount(root, { app, queryParams = {} }) {
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:12px">
               <div><span class="text-xs text-muted">Total Payable</span><div class="fw-700 tabular" style="font-size:16px">${esc(fmtMoney(o.total || 0))}</div></div>
               <div class="btn-row">
-                ${o.cancellationRequest ? `<span class="badge badge-amber">Cancellation Requested</span>` : ''}
                 ${canCancel ? `<button type="button" class="btn btn-sm btn-danger-outline" data-cancel-ord="${esc(o.id)}">Request Cancel</button>` : ''}
                 ${ordRet ? `<span class="badge badge-blue">${esc(ordRet.type)}: ${esc(ordRet.status)}</span>` : (o.status === 'Delivered' ? `<button type="button" class="btn btn-sm btn-outline" data-ret-ord="${esc(o.id)}" ${!retWin.eligible ? 'disabled title="' + esc(retWin.reason) + '"' : ''}>${retWin.eligible ? `Return / Exchange (${retWin.daysLeft}d left)` : 'Return Window Closed'}</button>` : '')}
               </div>
             </div>
           </div>
         </div>`;
-    }).join('') : `<div class="empty-state"><h3>No orders yet</h3><p>Orders you place will appear here with live tracking.</p><a href="#catalog" class="btn btn-primary btn-sm mt-2">Start Shopping</a></div>`}`;
+    }).join('') : `<div class="empty-state"><h3>No orders yet</h3><p>Orders you place will appear here with live tracking.</p><a href="#catalog" class="btn btn-primary btn-sm mt-2">Start Shopping</a></div>`}
+    ${totalPages > 1 ? `
+      <div class="orders-pagination" role="navigation" aria-label="Orders pagination">
+        <span class="text-xs text-muted">Page ${currentPage} of ${totalPages}</span>
+        <div class="orders-page-btns">
+          <button type="button" class="orders-page-btn" data-opage="${currentPage - 1}" ${currentPage <= 1 ? 'disabled' : ''}>← Prev</button>
+          ${Array.from({ length: totalPages }, (_, i) => i + 1).map(p =>
+            `<button type="button" class="orders-page-btn ${p === currentPage ? 'active' : ''}" data-opage="${p}" aria-current="${p === currentPage ? 'page' : 'false'}">${p}</button>`
+          ).join('')}
+          <button type="button" class="orders-page-btn" data-opage="${currentPage + 1}" ${currentPage >= totalPages ? 'disabled' : ''}>Next →</button>
+        </div>
+      </div>` : ''}`;
+
+  panel.querySelectorAll('[data-opage]').forEach(btn => btn.onclick = () => {
+    const next = Math.min(Math.max(1, Number(btn.dataset.opage)), totalPages);
+    if (next === currentPage) return;
+    renderAccount(root, { app, queryParams: { ...queryParams, tab: 'orders', page: String(next) } });
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
 
   // Request Cancel (only updates cancellationRequest & updatedAt per firestore.rules!)
   panel.querySelectorAll('[data-cancel-ord]').forEach(btn => btn.onclick = () => {
@@ -992,7 +1109,7 @@ export async function renderAccount(root, { app, queryParams = {} }) {
             });
             app.closeModal();
             app.toast('Cancellation request submitted.', 'success');
-            renderAccount(root, { app, queryParams });
+            renderAccount(root, { app, queryParams: { ...queryParams, tab: 'orders', page: String(currentPage) } });
           } catch (err) { app.toast(friendlyError(err), 'error'); }
         };
       }

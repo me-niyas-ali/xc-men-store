@@ -8,11 +8,12 @@ import {
   DEFAULT_SIZE_GUIDE, PRESET_POLICIES, signInWithEmailAndPassword,
   createUserWithEmailAndPassword, updateProfile, sendPasswordResetEmail,
   signInWithPopup, fbSignOut, onAuthStateChanged, setPersistence,
-  browserLocalPersistence, collection, doc, getDoc, getDocs, setDoc, updateDoc,
+  browserLocalPersistence, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc,
   query, where, onSnapshot, arrayUnion, arrayRemove, serverTimestamp, friendlyError
 } from './firebase.js';
 import {
-  esc, safeUrl, money, debounce, sortSizes, computeProductPricing, buildWhatsAppUrl, icon
+  esc, safeUrl, money, toDate, fmtDate, debounce, sortSizes, computeProductPricing,
+  buildWhatsAppUrl, badgeClassForOrder, icon
 } from './utils.js';
 import { renderHome, renderCatalog, renderProductDetail } from './views-shop.js';
 import {
@@ -755,14 +756,171 @@ async function renderRoute() {
 
 window.addEventListener('hashchange', renderRoute);
 
+// ---------- Floating Support Tickets Chat Box ----------
+let supportChatOpen = false;
+let supportChatTickets = null;
+let supportChatLoading = false;
+
+async function fetchRecentSupportTickets() {
+  if (!state.user) { supportChatTickets = []; return; }
+  supportChatLoading = true;
+  try {
+    const snap = await getDocs(query(collection(db, COLLECTIONS.supportTickets), where('userId', '==', state.user.uid)));
+    supportChatTickets = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
+  } catch {
+    supportChatTickets = [];
+  }
+  supportChatLoading = false;
+}
+
+function renderSupportChatBody() {
+  const body = document.getElementById('support-chat-body');
+  const sub = document.getElementById('support-chat-sub');
+  if (!body) return;
+  if (sub) {
+    sub.textContent = state.store.supportHours || 'We reply during support hours';
+  }
+  const waPhone = state.store.supportWhatsApp || state.store.supportPhone || '';
+  const waUrl = buildWhatsAppUrl(waPhone, `Hi ${storeName()}, I need help with my order / enquiry.`);
+
+  if (!state.user) {
+    body.innerHTML = `
+      <div style="text-align:center;padding:8px 2px">
+        <p class="text-sm text-muted" style="margin:0 0 12px">Sign in to raise a support ticket and track replies inside ${esc(storeName())}.</p>
+        <button type="button" class="btn btn-primary btn-sm" style="width:100%" id="sc-login-btn">Login / Create Account</button>
+        ${waUrl ? `<a href="${esc(waUrl)}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-sm mt-2" style="width:100%">${icon('chat', 15)} Chat on WhatsApp</a>` : ''}
+      </div>`;
+    body.querySelector('#sc-login-btn').onclick = () => {
+      openAuthModal({ onSuccess: async () => { await fetchRecentSupportTickets(); renderSupportChatBody(); } });
+    };
+    return;
+  }
+
+  const recent = (supportChatTickets || []).slice(0, 3);
+  body.innerHTML = `
+    <form id="sc-ticket-form" style="display:grid;gap:8px">
+      <div class="field">
+        <label>Category</label>
+        <select id="sc-cat">
+          <option>Order Status</option>
+          <option>Sizing &amp; Fit</option>
+          <option>Returns &amp; Exchange</option>
+          <option>Payment / UPI</option>
+          <option>Other</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Order ID (Optional)</label>
+        <input id="sc-ref" type="text" placeholder="e.g. XC261224-1234" />
+      </div>
+      <div class="field">
+        <label>Message *</label>
+        <textarea id="sc-msg" rows="3" required placeholder="How can we help you?"></textarea>
+      </div>
+      <button type="submit" class="btn btn-primary btn-sm" id="sc-send">Send Support Ticket</button>
+    </form>
+
+    <div style="border-top:1px solid var(--border);padding-top:10px;display:grid;gap:8px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <strong class="text-xs" style="text-transform:uppercase;letter-spacing:0.04em;color:var(--muted)">Recent Tickets</strong>
+        <a href="#account?tab=support" class="text-xs fw-600" style="text-decoration:underline" id="sc-view-all">View all →</a>
+      </div>
+      ${supportChatLoading
+        ? `<div class="text-xs text-muted">Loading tickets…</div>`
+        : (recent.length ? recent.map(t => `
+          <div class="support-mini-ticket">
+            <div class="support-mini-ticket-head">
+              <strong>${esc(t.category || 'General')}</strong>
+              <span class="badge ${badgeClassForOrder(t.status)}">${esc(t.status || 'Open')}</span>
+            </div>
+            <div class="support-mini-msg">${esc(t.message)}</div>
+            <div class="text-xs text-muted">${esc(fmtDate(t.createdAt || t.createdAtMs, true))}${t.orderRef ? ` · #${esc(t.orderRef)}` : ''}</div>
+          </div>`).join('') : `<div class="text-xs text-muted">No tickets submitted yet.</div>`)}
+    </div>
+
+    ${waUrl ? `<a href="${esc(waUrl)}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-sm" style="width:100%">${icon('chat', 15)} Prefer WhatsApp?</a>` : ''}`;
+
+  body.querySelector('#sc-view-all')?.addEventListener('click', () => setSupportChatOpen(false));
+  body.querySelector('#sc-ticket-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = body.querySelector('#sc-send');
+    const msg = body.querySelector('#sc-msg').value.trim();
+    if (msg.length < 5) return toast('Please enter a short message (min 5 chars).', 'warning');
+    btn.disabled = true;
+    btn.textContent = 'Sending…';
+    try {
+      await addDoc(collection(db, COLLECTIONS.supportTickets), {
+        userId: state.user.uid,
+        customerName: state.userDoc?.name || state.user.displayName || 'Customer',
+        customerPhone: state.userDoc?.phone || '',
+        customerEmail: state.user.email || '',
+        category: body.querySelector('#sc-cat').value,
+        orderRef: body.querySelector('#sc-ref').value.trim(),
+        message: msg,
+        status: 'Open',
+        createdAt: serverTimestamp(),
+        createdAtMs: Date.now()
+      });
+      toast('Support ticket sent! Our team has been notified.', 'success');
+      await fetchRecentSupportTickets();
+      renderSupportChatBody();
+      if (parseHash().route === 'account' && parseHash().queryParams.tab === 'support') renderRoute();
+    } catch (err) {
+      toast(friendlyError(err), 'error');
+      btn.disabled = false;
+      btn.textContent = 'Send Support Ticket';
+    }
+  };
+}
+
+async function setSupportChatOpen(open) {
+  const panel = document.getElementById('support-chat-panel');
+  const fab = document.getElementById('support-fab');
+  const ico = document.getElementById('support-fab-ico');
+  if (!panel || !fab) return;
+  supportChatOpen = Boolean(open);
+  panel.classList.toggle('hidden', !supportChatOpen);
+  fab.setAttribute('aria-expanded', String(supportChatOpen));
+  if (ico) ico.textContent = supportChatOpen ? 'close' : 'chat';
+  if (supportChatOpen) {
+    renderSupportChatBody();
+    if (state.user) {
+      supportChatLoading = true;
+      renderSupportChatBody();
+      await fetchRecentSupportTickets();
+      if (supportChatOpen) renderSupportChatBody();
+    }
+  }
+}
+
+function initSupportChatWidget() {
+  const fab = document.getElementById('support-fab');
+  const closeBtn = document.getElementById('support-chat-close');
+  if (!fab || fab.dataset.bound) return;
+  fab.dataset.bound = '1';
+  fab.onclick = () => setSupportChatOpen(!supportChatOpen);
+  if (closeBtn) closeBtn.onclick = () => setSupportChatOpen(false);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && supportChatOpen) setSupportChatOpen(false);
+  });
+}
+
 // ---------- Bootstrap ----------
 async function init() {
+  initSupportChatWidget();
   await setPersistence(auth, browserLocalPersistence).catch(() => {});
 
   onAuthStateChanged(auth, async (user) => {
     state.user = user || null;
+    supportChatTickets = null;
     if (user) { try { await ensureUserDoc(user); } catch {} }
     else { state.userDoc = null; updateHeaderUser(); updateHeaderCounts(); }
+    if (supportChatOpen) {
+      if (state.user) await fetchRecentSupportTickets();
+      renderSupportChatBody();
+    }
     if (state.loaded && ['checkout', 'account', 'track'].includes(parseHash().route)) renderRoute();
   });
 

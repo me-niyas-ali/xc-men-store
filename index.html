@@ -175,6 +175,24 @@
     </div>
   </div>
 
+  <!-- Floating Bottom-Right Support Chat Box -->
+  <button type="button" class="support-fab no-print" id="support-fab" aria-label="Support chat" aria-expanded="false" aria-controls="support-chat-panel">
+    <span class="material-symbols-outlined" aria-hidden="true" id="support-fab-ico">chat</span>
+    <span class="support-fab-label">Support</span>
+  </button>
+  <section class="support-chat-panel hidden no-print" id="support-chat-panel" role="dialog" aria-label="Customer support tickets">
+    <div class="support-chat-head">
+      <div>
+        <strong>Support Tickets</strong>
+        <div class="text-xs" style="opacity:0.75" id="support-chat-sub">We usually reply during support hours</div>
+      </div>
+      <button type="button" class="support-chat-close" id="support-chat-close" aria-label="Close support chat">
+        <span class="material-symbols-outlined" style="font-size:18px" aria-hidden="true">close</span>
+      </button>
+    </div>
+    <div class="support-chat-body" id="support-chat-body"></div>
+  </section>
+
   <!-- Bottom-Center Toast (Slide Up / Slide Down, 4s Min) -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 

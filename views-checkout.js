@@ -612,7 +612,7 @@ function renderOrderConfirmed(root, order, app) {
   root.querySelector('#oc-print').onclick = () => window.print();
 }
 
-// ---------- Account Page (Orders, Wishlist, Addresses, Profile, Notifications, Support) ----------
+// ---------- Account Page (Orders, Wishlist, Addresses, Profile, Support) ----------
 export async function renderAccount(root, { app, queryParams = {} }) {
   const { state, fmtMoney } = app;
   const tab = queryParams.tab || 'orders';
@@ -633,7 +633,6 @@ export async function renderAccount(root, { app, queryParams = {} }) {
     ['wishlist', `My Wishlist (${(state.userDoc?.wishlist || []).length})`],
     ['addresses', 'Saved Addresses'],
     ['profile', 'Profile Settings'],
-    ['notifications', 'Notifications'],
     ['support', 'Support Tickets']
   ];
 
@@ -749,26 +748,6 @@ export async function renderAccount(root, { app, queryParams = {} }) {
           renderAccount(root, { app, queryParams });
         };
       }
-    });
-    return;
-  }
-
-  if (tab === 'notifications') {
-    const snap = await getDocs(query(collection(db, COLLECTIONS.notifications), where('userId', '==', state.user.uid)));
-    const items = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-    panel.innerHTML = `<h2 style="margin:0 0 14px;font-size:18px">Notifications (${items.length})</h2>
-      ${items.length ? items.map(n => `
-        <div class="addr-option" style="justify-content:space-between;cursor:default;background:${n.read ? '#fff' : '#f5f9ff'}">
-          <div>
-            <strong>${esc(n.title || n.type || 'Update')}</strong>
-            <div class="text-sm text-secondary">${esc(n.message || '')}</div>
-            <div class="text-xs text-muted mt-1">${esc(fmtDate(n.createdAt || n.createdAtMs, true))}</div>
-          </div>
-          ${!n.read ? `<button type="button" class="btn btn-sm btn-outline" data-nread="${esc(n.id)}">Mark Read</button>` : `<span class="badge badge-grey">Read</span>`}
-        </div>`).join('') : `<p class="text-sm text-muted">No notifications yet.</p>`}`;
-    panel.querySelectorAll('[data-nread]').forEach(btn => btn.onclick = async () => {
-      await updateDoc(doc(db, COLLECTIONS.notifications, btn.dataset.nread), { read: true, readAt: serverTimestamp() });
-      renderAccount(root, { app, queryParams });
     });
     return;
   }

@@ -15,7 +15,7 @@ Connected to the exact same Firebase project (`us-fabi-store`) and Firestore sch
 - **Registered Checkout Only (No Guest Orders)**: Email/Password + Google Sign-In + Password Reset; saved addresses in `users/{uid}.addresses`.
 - **Client-Only MVP Checkout**: COD and Manual UPI (with UPI ID copy, `upi://pay` link, and UTR submission — always `Awaiting Verification`, never auto-verified). Creates `Pending` orders with `stockDeducted: false` matching `xc-men-admin`.
 - **WhatsApp Quick Order**: one-tap order message buttons on Product Detail, Cart Drawer, Cart Page, Checkout, and Order Confirmation.
-- **Customer Account**: My Orders with 4-step tracking stepper, courier/AWB/tracking URL/rider note, Pending cancellation requests (`cancellationRequest` only), strict **7-day return/exchange** requests (unused, tags intact), Wishlist, Addresses, Profile, Notifications, and Support Tickets.
+- **Customer Account**: My Orders with 4-step tracking stepper, courier/AWB/tracking URL/rider note, Pending cancellation requests (`cancellationRequest` only), strict **7-day return/exchange** requests (unused, tags intact), Wishlist, Addresses, Profile, and Support Tickets.
 - **Approved Reviews Only**: queries `status == 'approved'`; new reviews submit as `pending` for moderation in Admin.
 
 ## Deploy to GitHub Pages

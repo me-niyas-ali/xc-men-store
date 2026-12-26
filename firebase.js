@@ -87,7 +87,6 @@ export const COLLECTIONS = {
   coupons: 'coupons',
   reviews: 'reviews',
   returns: 'returns',
-  notifications: 'notifications',
   supportTickets: 'support_tickets',
   shippingZones: 'shipping_zones'
 };

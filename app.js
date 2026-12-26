@@ -495,24 +495,96 @@ function getProductRating(productId) {
   return { avg: sum / list.length, count: list.length };
 }
 
-// ---------- Infinite Announcement Marquee (Matching Mockup) ----------
+// ---------- Announcement Bar (Desktop Infinite Marquee + Mobile Seamless Slider) ----------
+let annTimer = null;
+let annResetTimer = null;
+let annResizeBound = false;
+
+function clearAnnTimers() {
+  if (annTimer) { clearTimeout(annTimer); annTimer = null; }
+  if (annResetTimer) { clearTimeout(annResetTimer); annResetTimer = null; }
+}
+
+function startMobileAnnouncementSlider() {
+  clearAnnTimers();
+  const track = document.getElementById('ann-mobile-track');
+  if (!track) return;
+  const totalSlides = Number(track.dataset.count || 0);
+  const pauseDuration = Math.max(2, Number(state.homepage?.announcementDurationSec || 4)) * 1000;
+  const slideDuration = 700;
+  let currentSlide = 0;
+
+  track.style.transition = 'none';
+  track.style.transform = 'translateX(0)';
+
+  const isMobile = () => window.matchMedia('(max-width: 600px)').matches;
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (totalSlides <= 1 || !isMobile() || reducedMotion()) return;
+
+  const nextSlide = () => {
+    if (!document.body.contains(track) || !isMobile()) { clearAnnTimers(); return; }
+    currentSlide++;
+    track.style.transition = `transform ${slideDuration}ms cubic-bezier(.22,.61,.36,1)`;
+    track.style.transform = `translateX(-${currentSlide * 100}%)`;
+
+    if (currentSlide === totalSlides) {
+      annResetTimer = setTimeout(() => {
+        track.style.transition = 'none';
+        currentSlide = 0;
+        track.style.transform = 'translateX(0)';
+      }, slideDuration);
+    }
+    annTimer = setTimeout(nextSlide, pauseDuration + slideDuration);
+  };
+
+  annTimer = setTimeout(nextSlide, pauseDuration);
+}
+
 function renderAnnouncementBar() {
   const bar = document.getElementById('ann-bar-root');
+  if (!bar) return;
+  clearAnnTimers();
+
   const active = (state.homepage?.announcements || [])
     .filter(a => a.active !== false && String(a.text || '').trim())
     .map(a => String(a.text).trim());
 
-  if (!active.length) { bar.classList.add('hidden'); return; }
+  if (!active.length) {
+    bar.innerHTML = '';
+    bar.classList.add('hidden');
+    return;
+  }
   bar.classList.remove('hidden');
 
-  // Repeat at least enough times so marquee scrolls seamlessly across wide viewports
+  // Repeat enough items inside each desktop group so -50% marquee fills ultra-wide screens seamlessly
   const repeated = [];
   while (repeated.length < Math.max(4, active.length * 2)) repeated.push(...active);
-  const trackItems = [...repeated, ...repeated]
-    .map(txt => `<span>${esc(txt)}</span><span class="marquee-dot" aria-hidden="true">·</span>`)
+  const groupHtml = repeated
+    .map(txt => `<span>${esc(txt)}</span><span class="marquee-star" aria-hidden="true">✦</span>`)
     .join('');
 
-  bar.innerHTML = `<div class="marquee-mask"><div class="marquee-track">${trackItems}</div></div>`;
+  const mobileSlides = active.length > 1
+    ? [...active, active[0]]
+        .map((txt, i) => `<div class="ann-mobile-slide"${i === active.length ? ' aria-hidden="true"' : ''}><span>${esc(txt)}</span></div>`)
+        .join('')
+    : `<div class="ann-mobile-slide"><span>${esc(active[0])}</span></div>`;
+
+  bar.innerHTML = `
+    <div class="marquee-mask">
+      <div class="ann-desktop-track">
+        <div class="ann-desktop-group">${groupHtml}</div>
+        <div class="ann-desktop-group" aria-hidden="true">${groupHtml}</div>
+      </div>
+      <div class="ann-mobile-slider">
+        <div class="ann-mobile-track" id="ann-mobile-track" data-count="${active.length}">${mobileSlides}</div>
+      </div>
+    </div>`;
+
+  if (!annResizeBound) {
+    window.addEventListener('resize', startMobileAnnouncementSlider);
+    annResizeBound = true;
+  }
+  startMobileAnnouncementSlider();
 }
 
 // ---------- Dynamic Branding & Footer ----------

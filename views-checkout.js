@@ -745,10 +745,10 @@ function renderOrderConfirmed(root, order, app) {
   }
 }
 
-// ---------- Account Page (Orders, Wishlist, Addresses, Profile, Support) ----------
+// ---------- Account Page (Orders, Wishlist, Addresses, Profile) ----------
 export async function renderAccount(root, { app, queryParams = {} }) {
   const { state, fmtMoney } = app;
-  const tab = queryParams.tab || 'orders';
+  const tab = ['orders', 'wishlist', 'addresses', 'profile'].includes(queryParams.tab) ? queryParams.tab : 'orders';
 
   if (!state.user) {
     root.innerHTML = `
@@ -765,8 +765,7 @@ export async function renderAccount(root, { app, queryParams = {} }) {
     ['orders', 'My Orders'],
     ['wishlist', `My Wishlist (${(state.userDoc?.wishlist || []).length})`],
     ['addresses', 'Saved Addresses'],
-    ['profile', 'Profile Settings'],
-    ['support', 'Support Tickets']
+    ['profile', 'Profile Settings']
   ];
 
   root.innerHTML = `
@@ -968,29 +967,6 @@ export async function renderAccount(root, { app, queryParams = {} }) {
     return;
   }
 
-  if (tab === 'support') {
-    const snap = await getDocs(query(collection(db, COLLECTIONS.supportTickets), where('userId', '==', state.user.uid)));
-    const tickets = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-    panel.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-        <h2 style="margin:0;font-size:18px">Support Tickets (${tickets.length})</h2>
-        <button type="button" class="btn btn-sm btn-primary" id="tk-new">+ Raise Enquiry</button>
-      </div>
-      ${tickets.length ? tickets.map(t => `
-        <div class="order-card">
-          <div class="order-card-head">
-            <div><span class="mono fw-600">#${esc(t.id.slice(0, 8))}</span> · <strong>${esc(t.category || 'General')}</strong>${t.orderRef ? ` · Order #${esc(t.orderRef)}` : ''}</div>
-            <span class="badge ${badgeClassForOrder(t.status)}">${esc(t.status || 'Open')}</span>
-          </div>
-          <div class="order-card-body text-sm">
-            <p style="margin:0">${esc(t.message)}</p>
-            <div class="text-xs text-muted mt-1">${esc(fmtDate(t.createdAt || t.createdAtMs, true))}</div>
-          </div>
-        </div>`).join('') : `<p class="text-sm text-muted">No support enquiries raised yet.</p>`}`;
-    panel.querySelector('#tk-new').onclick = () => openTicketModal(app, () => renderAccount(root, { app, queryParams }));
-    return;
-  }
-
   // Default: MY ORDERS (Paginated — max 5 orders per page, newest first)
   const [ordSnap, retSnap] = await Promise.all([
     getDocs(query(collection(db, COLLECTIONS.orders), where('userId', '==', state.user.uid))),
@@ -1168,49 +1144,6 @@ export async function renderAccount(root, { app, queryParams = {} }) {
   });
 }
 
-function openTicketModal(app, onDone = () => {}) {
-  const { state } = app;
-  if (!state.user) {
-    app.toast('Please sign in to submit a support ticket.', 'info');
-    app.openAuthModal({ onSuccess: () => openTicketModal(app, onDone) });
-    return;
-  }
-  app.openModal({
-    title: 'Raise Support Enquiry',
-    body: `
-      <div class="form-grid">
-        <div class="field"><label>Category</label><select id="tk-cat"><option>Order Status</option><option>Sizing & Fit</option><option>Returns & Exchange</option><option>Payment / UPI</option><option>Other</option></select></div>
-        <div class="field"><label>Order ID (Optional)</label><input id="tk-ref" placeholder="e.g. XC261224-1234" /></div>
-        <div class="field col-span-2"><label>Message *</label><textarea id="tk-msg" rows="4" placeholder="How can we help you?"></textarea></div>
-      </div>`,
-    footer: `<button type="button" class="btn btn-outline" id="tk-no">Cancel</button><button type="button" class="btn btn-primary" id="tk-yes">Submit Enquiry</button>`,
-    onMount: (mb, mf) => {
-      mf.querySelector('#tk-no').onclick = app.closeModal;
-      mf.querySelector('#tk-yes').onclick = async () => {
-        const msg = mb.querySelector('#tk-msg').value.trim();
-        if (msg.length < 5) return app.toast('Please enter your message.', 'warning');
-        try {
-          await addDoc(collection(db, COLLECTIONS.supportTickets), {
-            userId: state.user.uid,
-            customerName: state.userDoc?.name || state.user.displayName || 'Customer',
-            customerPhone: state.userDoc?.phone || '',
-            customerEmail: state.user.email || '',
-            category: mb.querySelector('#tk-cat').value,
-            orderRef: mb.querySelector('#tk-ref').value.trim(),
-            message: msg,
-            status: 'Open',
-            createdAt: serverTimestamp(),
-            createdAtMs: Date.now()
-          });
-          app.closeModal();
-          app.toast('Enquiry submitted! Our team will respond shortly.', 'success');
-          onDone();
-        } catch (err) { app.toast(friendlyError(err), 'error'); }
-      };
-    }
-  });
-}
-
 // ---------- Policy Viewer ----------
 const POLICY_TITLES = {
   shipping: 'Shipping Policy',
@@ -1264,12 +1197,12 @@ export function renderHelp(root, { app }) {
         <div class="trust-item"><div class="trust-ico">${icon('tag', 16)}</div><div><strong>Email</strong><span>${st.supportEmail ? `<a href="mailto:${esc(st.supportEmail)}" class="text-brand">${esc(st.supportEmail)}</a>` : '—'}</span></div></div>
       </div>
       <div class="btn-row mt-3">
-        <button type="button" class="btn btn-primary" id="help-ticket-btn">Raise a Support Ticket</button>
+        <button type="button" class="btn btn-primary" id="help-ticket-btn">${icon('chat', 15)} Open Support Chat</button>
         <a href="#policy/returns" class="btn btn-outline">Read 7-Day Return Policy</a>
         <a href="#account?tab=orders" class="btn btn-outline">Track My Orders</a>
       </div>
     </div>`;
-  root.querySelector('#help-ticket-btn').onclick = () => openTicketModal(app, () => app.navigate('#account?tab=support'));
+  root.querySelector('#help-ticket-btn').onclick = () => app.openSupportChat?.();
 }
 
 // ---------- Track Order ----------

@@ -1706,6 +1706,22 @@ img { max-width: 100%; display: block; }
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.support-open-list {
+  display: grid;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.support-wa-handoff {
+  background: var(--success-soft);
+  border: 1px solid #bbf7d0;
+  color: #14532d;
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
 
 @media (max-width: 1024px) {
   .support-fab {

@@ -1197,12 +1197,11 @@ export function renderHelp(root, { app }) {
         <div class="trust-item"><div class="trust-ico">${icon('tag', 16)}</div><div><strong>Email</strong><span>${st.supportEmail ? `<a href="mailto:${esc(st.supportEmail)}" class="text-brand">${esc(st.supportEmail)}</a>` : '—'}</span></div></div>
       </div>
       <div class="btn-row mt-3">
-        <button type="button" class="btn btn-primary" id="help-ticket-btn">${icon('chat', 15)} Open Support Chat</button>
+        ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-whatsapp">${icon('chat', 15)} Chat on WhatsApp</a>` : ''}
         <a href="#policy/returns" class="btn btn-outline">Read 7-Day Return Policy</a>
         <a href="#account?tab=orders" class="btn btn-outline">Track My Orders</a>
       </div>
     </div>`;
-  root.querySelector('#help-ticket-btn').onclick = () => app.openSupportChat?.();
 }
 
 // ---------- Track Order ----------

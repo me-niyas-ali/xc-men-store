@@ -26,7 +26,7 @@ const state = {
   store: { ...DEFAULT_STORE_SETTINGS },
   homepage: structuredClone(DEFAULT_HOMEPAGE),
   policies: { ...PRESET_POLICIES },
-  marketing: { flashSales: [], bundles: [], collections: {} },
+  marketing: { flashSales: [], bundles: [], bxgy: [], collections: {}, collectionConfigs: [] },
   categories: [],
   brands: [],
   products: [],
@@ -784,8 +784,8 @@ async function init() {
   }, () => {});
 
   onSnapshot(doc(db, COLLECTIONS.settings, 'marketing'), (snap) => {
-    state.marketing = snap.exists() ? snap.data() : { flashSales: [], bundles: [], collections: {} };
-    if (state.loaded && ['home', 'catalog', 'product'].includes(parseHash().route)) renderRoute();
+    state.marketing = snap.exists() ? snap.data() : { flashSales: [], bundles: [], bxgy: [], collections: {}, collectionConfigs: [] };
+    if (state.loaded && ['home', 'catalog', 'product', 'cart'].includes(parseHash().route)) renderRoute();
   }, () => {});
 
   try {

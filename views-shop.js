@@ -9,7 +9,8 @@ import {
 } from './firebase.js';
 import {
   esc, safeUrl, icon, categoryIcon, fmtDate, sortSizes, totalStockOf,
-  computeProductPricing, checkPincode, lookupPostalPin, buildWhatsAppUrl
+  computeProductPricing, getApplicableProductPromos, getOrderedCollections,
+  resolveCollectionProducts, checkPincode, lookupPostalPin, buildWhatsAppUrl
 } from './utils.js';
 
 // ---------- Product Card (Exact Mockup Design) ----------
@@ -59,6 +60,45 @@ export function renderProductCard(p, app, opts = {}) {
         </a>
         <button type="button" class="quick-add-btn" data-qadd="${esc(p.id)}" aria-label="Quick add ${esc(p.title)}" ${stock <= 0 ? 'disabled' : ''}>
           ${icon('add', 20)}
+        </button>
+      </div>
+    </article>`;
+}
+
+export function renderProductListCard(p, app, opts = {}) {
+  const { state, fmtMoney } = app;
+  const img = safeUrl((p.images || [])[0] || '');
+  const pricing = computeProductPricing(p, state.marketing);
+  const stock = totalStockOf(p);
+  const wished = app.isWishlisted(p.id);
+  const rev = app.getProductRating(p.id);
+  const isFlash = opts.mode === 'flash' || Boolean(pricing.flashName);
+
+  return `
+    <article class="prod-list-card" data-pid="${esc(p.id)}">
+      <a href="#product/${esc(p.id)}" class="prod-list-media">
+        ${img ? `<img src="${esc(img)}" alt="${esc(p.title)}" loading="lazy" />` : `<span class="prod-ph">NO IMAGE</span>`}
+        ${pricing.discountPct > 0 && isFlash ? `<span class="card-pill-top">-${pricing.discountPct}%</span>` : ''}
+      </a>
+      <div class="prod-list-body">
+        <div class="prod-list-meta">
+          <span class="style-code-badge">${esc((p.styleCode || 'XC').toUpperCase())}</span>
+          ${p.colour ? `<span class="text-xs text-muted"><span class="swatch-dot" style="background:${esc(p.colourHex || '#181818')}"></span>${esc(p.colour)}</span>` : ''}
+          ${rev.count ? `<span class="text-xs text-muted">· ★ ${rev.avg.toFixed(1)} (${rev.count})</span>` : ''}
+        </div>
+        <a href="#product/${esc(p.id)}" class="prod-list-title clamp-2">${esc(p.title)}</a>
+        <div class="prod-price-line">
+          <span class="price-val ${isFlash ? 'sale' : ''}">${esc(fmtMoney(pricing.price))}</span>
+          ${pricing.originalPrice > pricing.price ? `<span class="price-mrp">${esc(fmtMoney(pricing.originalPrice))}</span>` : ''}
+          ${stock <= 0 ? `<span class="badge badge-red">Out of stock</span>` : (stock <= 5 ? `<span class="badge badge-amber">Only ${stock} left</span>` : '')}
+        </div>
+      </div>
+      <div class="prod-list-actions">
+        <button type="button" class="prod-list-wish ${wished ? 'active' : ''}" data-wish="${esc(p.id)}" aria-label="${wished ? 'Remove from wishlist' : 'Add to wishlist'}">
+          ${icon('heart', 17, wished)}
+        </button>
+        <button type="button" class="quick-add-btn" data-qadd="${esc(p.id)}" aria-label="Quick add ${esc(p.title)}" ${stock <= 0 ? 'disabled' : ''}>
+          ${icon('add', 19)}
         </button>
       </div>
     </article>`;
@@ -143,21 +183,25 @@ export async function renderHome(root, { app }) {
     : [];
   const flashEndIso = activeFlashDeals.map(f => f.endDate).filter(Boolean).sort()[0] || '';
 
-  // Collections helper
-  const pickSection = (key, fallbackList) => {
-    const tokens = (state.marketing?.collections?.[key] || []).map(v => String(v || '').toUpperCase());
-    if (tokens.length) {
-      const hit = products.filter(p => tokens.includes(String(p.styleCode || '').toUpperCase()) || tokens.includes(String(p.id).toUpperCase()));
-      if (hit.length) return hit;
-    }
-    return fallbackList;
-  };
-  const featuredProds = products.filter(p => p.featured);
-  const newestProds = [...products].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-  const trendingList = pickSection('trending', featuredProds.length ? featuredProds : products);
-  const bestList = pickSection('bestsellers', products);
-  const newList = pickSection('newArrivals', newestProds);
+  // Active Bundles & Buy X Get Y offers
+  const activeOfferCards = [
+    ...(state.marketing?.bundles || []).filter(b => b && b.active !== false && Number(b.discountValue || 0) > 0).map(b => ({
+      kind: 'bundle',
+      tag: 'Bundle',
+      title: b.title || `Buy ${b.minQty || 2}+ & Save`,
+      sub: `Min ${Math.max(2, Number(b.minQty || 2))} item(s) · ${b.discountType === 'flat' ? `${fmtMoney(b.discountValue)} off` : `${b.discountValue}% off`}`
+    })),
+    ...(state.marketing?.bxgy || []).filter(r => r && r.active !== false && Number(r.buyQty || 0) > 0 && Number(r.getQty || 0) > 0).map(r => ({
+      kind: 'bxgy',
+      tag: `Buy ${r.buyQty} Get ${r.getQty}`,
+      title: r.title || `Buy ${r.buyQty} Get ${r.getQty} Free`,
+      sub: `Auto-applied in cart & checkout`
+    }))
+  ];
+
+  // Dynamic ordered collections (Grid or List view)
   const sectionsCfg = hp.sections || {};
+  const orderedCollections = getOrderedCollections(state.marketing, sectionsCfg);
 
   // Featured categories for strip
   const stripCats = (hp.featuredCategoryIds || []).length
@@ -195,6 +239,26 @@ export async function renderHome(root, { app }) {
         </div>
         <div class="h-strip" id="${id}">
           ${items.map(p => renderProductCard(p, app, { mode })).join('')}
+        </div>
+      </section>`;
+  };
+
+  const renderCollectionSection = (col) => {
+    if (col.visible === false) return '';
+    const items = resolveCollectionProducts(col.key, products, state.marketing).slice(0, col.limit);
+    if (!items.length) return '';
+    const mode = col.key === 'sale' ? 'flash' : (col.key === 'bestsellers' ? 'best' : (col.key === 'newArrivals' ? 'new' : 'default'));
+    const isList = col.layout === 'list';
+    return `
+      <section class="section-stack" data-collection-section="${esc(col.key)}" data-layout="${esc(col.layout)}">
+        <div class="section-head-row">
+          <div class="section-title-group">
+            <h2>${esc(col.label)}</h2>
+            <a href="#catalog?collection=${encodeURIComponent(col.key)}" class="see-all-link"><span>See all</span>${icon('next', 16)}</a>
+          </div>
+        </div>
+        <div class="${isList ? 'prod-list' : 'prod-grid'}" id="col-${esc(col.key)}">
+          ${items.map(p => isList ? renderProductListCard(p, app, { mode }) : renderProductCard(p, app, { mode })).join('')}
         </div>
       </section>`;
   };
@@ -279,14 +343,20 @@ export async function renderHome(root, { app }) {
       </div>
     </section>
 
-    <!-- Trending Now -->
-    ${(sectionsCfg.trending?.visible !== false) ? renderStripSection({
-      id: 'trending-strip',
-      title: sectionsCfg.trending?.heading || 'Trending Now',
-      seeAllUrl: '#catalog?sort=featured',
-      items: trendingList.slice(0, Number(sectionsCfg.trending?.limit || 8)),
-      mode: 'new'
-    }) : ''}
+    <!-- Active Bundle & BXGY Offers -->
+    ${activeOfferCards.length ? `
+      <section class="section-stack" aria-label="Active offers">
+        <div class="offers-strip">
+          ${activeOfferCards.map(of => `
+            <a href="#catalog" class="offer-pill-card">
+              <span class="offer-tag ${of.kind === 'bxgy' ? 'bxgy' : ''}">${esc(of.tag)}</span>
+              <div>
+                <strong>${esc(of.title)}</strong><br/>
+                <span class="offer-sub">${esc(of.sub)}</span>
+              </div>
+            </a>`).join('')}
+        </div>
+      </section>` : ''}
 
     <!-- Flash Sale -->
     ${flashItems.length ? renderStripSection({
@@ -298,23 +368,8 @@ export async function renderHome(root, { app }) {
       badgeHtml: `<span class="flash-pill"><span class="material-symbols-outlined mat-fill">bolt</span><span id="flash-timer">--:--:--</span></span>`
     }) : ''}
 
-    <!-- Best Selling -->
-    ${(sectionsCfg.bestsellers?.visible !== false) ? renderStripSection({
-      id: 'best-strip',
-      title: sectionsCfg.bestsellers?.heading || 'Best Selling',
-      seeAllUrl: '#catalog?sort=featured',
-      items: bestList.slice(0, Number(sectionsCfg.bestsellers?.limit || 8)),
-      mode: 'best'
-    }) : ''}
-
-    <!-- New Arrivals (if distinct products exist) -->
-    ${(sectionsCfg.newArrivals?.visible !== false && newList.length > 1) ? renderStripSection({
-      id: 'new-strip',
-      title: sectionsCfg.newArrivals?.heading || 'New Arrivals',
-      seeAllUrl: '#catalog?sort=newest',
-      items: newList.slice(0, Number(sectionsCfg.newArrivals?.limit || 8)),
-      mode: 'new'
-    }) : ''}
+    <!-- Dynamic Ordered Collection Sections (Grid or List View) -->
+    ${orderedCollections.map(renderCollectionSection).join('')}
 
     <!-- Prices Under Dark Cards -->
     <section class="section-stack">
@@ -424,12 +479,16 @@ export async function renderCatalog(root, { app, queryParams = {} }) {
   const size = (queryParams.size || '').toUpperCase();
   const stock = queryParams.stock || '';
   const deals = queryParams.deals === '1';
+  const colKey = (queryParams.collection || '').trim();
   const maxPrice = queryParams.maxPrice ? Number(queryParams.maxPrice) : 0;
   const sort = queryParams.sort || 'featured';
 
   const allSizes = sortSizes([...new Set(state.products.flatMap(p => Object.keys(p.sizeStock || {})))]);
+  const colMeta = colKey ? getOrderedCollections(state.marketing, state.homepage?.sections).find(c => c.key === colKey) : null;
+  const colSet = colKey ? new Set(resolveCollectionProducts(colKey, state.products, state.marketing).map(p => p.id)) : null;
 
   let list = state.products.filter(p => {
+    if (colSet && !colSet.has(p.id)) return false;
     if (q) {
       const hay = [p.title, p.styleCode, p.colour, p.categoryName, p.brandName, p.fabric, p.fit, ...(p.tags || [])].join(' ').toLowerCase();
       if (!hay.includes(q.toLowerCase())) return false;
@@ -458,18 +517,21 @@ export async function renderCatalog(root, { app, queryParams = {} }) {
   const pageRows = list.slice((page - 1) * pageSize, page * pageSize);
 
   const buildUrl = (patch = {}) => {
-    const next = { q, cat, brand, size, stock, deals: deals ? '1' : '', maxPrice: maxPrice || '', sort, ...patch };
+    const next = { q, cat, brand, size, stock, deals: deals ? '1' : '', collection: colKey, maxPrice: maxPrice || '', sort, ...patch };
     const sp = new URLSearchParams();
     Object.entries(next).forEach(([k, v]) => { if (v) sp.set(k, String(v)); });
     const qs = sp.toString();
     return `#catalog${qs ? `?${qs}` : ''}`;
   };
   const activeCatName = state.categories.find(c => c.id === cat || c.name === cat)?.name || cat;
+  const crumbLabel = q
+    ? `Search: "${q}"`
+    : (colMeta?.label || colKey || activeCatName || (deals ? 'Flash Sale' : 'All Styles'));
 
   root.innerHTML = `
     <div class="breadcrumbs">
       <a href="#home">Home</a> <span>/</span>
-      <span>${esc(q ? `Search: "${q}"` : (activeCatName || (deals ? 'Flash Sale' : 'All Styles')))}</span>
+      <span>${esc(crumbLabel)}</span>
     </div>
 
     <div class="catalog-layout">
@@ -639,6 +701,11 @@ export async function renderProductDetail(root, { app, productId }) {
           ${pricing.discountPct > 0 ? `<span class="badge badge-red">${pricing.discountPct}% off</span>` : ''}
           <span class="text-xs text-muted">${state.store.taxInclusive !== false ? 'Inclusive of taxes' : `+ ${Number(state.store.taxRate || 0)}% GST`}</span>
         </div>
+        ${(() => {
+          const pPromos = getApplicableProductPromos(p, state.marketing);
+          if (!pPromos.length) return '';
+          return `<div class="pdp-offers-list">${pPromos.map(of => `<span class="pdp-offer-chip"><span class="offer-tag ${of.type === 'bxgy' ? 'bxgy' : ''}">${of.type === 'bxgy' ? 'BXGY' : 'Bundle'}</span>${esc(of.title)} <span class="text-muted">(${esc(of.detail)})</span></span>`).join('')}</div>`;
+        })()}
 
         <div class="pdp-section">
           <div class="pdp-label-row">

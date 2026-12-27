@@ -15,7 +15,7 @@ import {
 import {
   esc, safeUrl, icon, toDate, fmtDate, generateOrderId, interpolate, buildWhatsAppUrl,
   badgeClassForOrder, isPendingCancelRequest, effectivePaymentStatus,
-  getReturnWindowInfo, computeProductPricing, checkPincode,
+  getReturnWindowInfo, computeProductPricing, computeCartPromos, checkPincode,
   computeShippingFee, lookupPostalPin, normalizeIndianState, INDIAN_STATES
 } from './utils.js';
 import { renderProductCard, bindProductCardActions } from './views-shop.js';
@@ -98,22 +98,27 @@ export function computeCartSummary(app, stateName = '', pin = '') {
   const subtotal = resolved.reduce((s, it) => s + it.unitPrice * it.quantity, 0);
   const mrpSavings = Math.max(0, mrpTotal - subtotal);
 
+  // Automatic Bundle & Buy X Get Y promos
+  const { appliedPromos, promoDiscount, hints: promoHints } = computeCartPromos(resolved, state.marketing);
+  const afterPromo = Math.max(0, Math.round((subtotal - promoDiscount) * 100) / 100);
+
   let couponDiscount = 0;
   let couponCode = '';
   if (state.appliedCoupon) {
     const c = state.appliedCoupon;
     couponCode = c.code;
-    if (subtotal >= Number(c.minOrderValue || 0)) {
-      if (c.discountType === 'flat') couponDiscount = Math.min(subtotal, Number(c.discountValue || 0));
+    if (subtotal >= Number(c.minOrderValue || 0) && afterPromo > 0) {
+      if (c.discountType === 'flat') couponDiscount = Math.min(afterPromo, Number(c.discountValue || 0));
       else {
-        couponDiscount = (subtotal * Number(c.discountValue || 0)) / 100;
+        couponDiscount = (afterPromo * Number(c.discountValue || 0)) / 100;
         if (Number(c.maxDiscount || 0) > 0) couponDiscount = Math.min(couponDiscount, Number(c.maxDiscount));
       }
-      couponDiscount = Math.round(Math.min(couponDiscount, subtotal) * 100) / 100;
+      couponDiscount = Math.round(Math.min(couponDiscount, afterPromo) * 100) / 100;
     }
   }
 
-  const afterDisc = Math.max(0, subtotal - couponDiscount);
+  const totalDiscount = Math.round((promoDiscount + couponDiscount) * 100) / 100;
+  const afterDisc = Math.max(0, Math.round((subtotal - totalDiscount) * 100) / 100);
   const shippingFee = resolved.length ? computeShippingFee(afterDisc, stateName, pin, state.shippingZones, state.store) : 0;
   const taxRate = Number(state.store.taxRate || 0);
   const taxAmount = state.store.taxInclusive === false ? Math.round((afterDisc * taxRate) / 100 * 100) / 100 : 0;
@@ -125,8 +130,12 @@ export function computeCartSummary(app, stateName = '', pin = '') {
     mrpTotal,
     mrpSavings,
     subtotal,
+    appliedPromos,
+    promoDiscount,
+    promoHints,
     couponCode,
     couponDiscount,
+    totalDiscount,
     shippingFee,
     taxAmount,
     total
@@ -137,9 +146,10 @@ function buildCartWaUrl(sum, app) {
   const waPhone = app.state.store.supportWhatsApp || app.state.store.supportPhone || '';
   if (!waPhone || !sum.items.length) return '';
   const lines = sum.items.map(it => `• ${it.title} (${it.styleCode} · ${it.colour} · ${it.size}) × ${it.quantity} = ${app.fmtMoney(it.unitPrice * it.quantity)}`);
+  const promoLines = (sum.appliedPromos || []).map(pr => `${pr.title}: -${app.fmtMoney(pr.discount)}\n`).join('');
   return buildWhatsAppUrl(
     waPhone,
-    `Hi ${app.storeName()}, I want to order my cart:\n${lines.join('\n')}\nSubtotal: ${app.fmtMoney(sum.subtotal)}\n${sum.couponDiscount > 0 ? `Coupon (${sum.couponCode}): -${app.fmtMoney(sum.couponDiscount)}\n` : ''}Estimated Total: ${app.fmtMoney(sum.total)}`
+    `Hi ${app.storeName()}, I want to order my cart:\n${lines.join('\n')}\nSubtotal: ${app.fmtMoney(sum.subtotal)}\n${promoLines}${sum.couponDiscount > 0 ? `Coupon (${sum.couponCode}): -${app.fmtMoney(sum.couponDiscount)}\n` : ''}Estimated Total: ${app.fmtMoney(sum.total)}`
   );
 }
 
@@ -211,13 +221,16 @@ export async function renderCartPage(root, { app }) {
           </div>
           ${sum.couponCode ? `<div class="text-xs text-green fw-600">Coupon <strong>${esc(sum.couponCode)}</strong> applied <button type="button" id="cart-coupon-clear" class="text-red" style="border:0;background:none;font-weight:700;padding:0 4px">Remove</button></div>` : ''}
 
+          ${(sum.promoHints || []).map(h => `<div class="alert alert-info text-xs" style="margin:0">${esc(h)}</div>`).join('')}
+
           <div class="price-line"><span>Price (${sum.itemCount} item${sum.itemCount === 1 ? '' : 's'})</span><span class="tabular">${esc(fmtMoney(sum.mrpTotal))}</span></div>
           ${sum.mrpSavings > 0 ? `<div class="price-line text-green"><span>Deal Discount</span><span class="tabular">−${esc(fmtMoney(sum.mrpSavings))}</span></div>` : ''}
+          ${(sum.appliedPromos || []).map(pr => `<div class="price-line text-green"><span>${esc(pr.title)} <small>(${pr.type === 'bxgy' ? 'BXGY' : 'Bundle'})</small></span><span class="tabular">−${esc(fmtMoney(pr.discount))}</span></div>`).join('')}
           ${sum.couponDiscount > 0 ? `<div class="price-line text-green"><span>Coupon (${esc(sum.couponCode)})</span><span class="tabular">−${esc(fmtMoney(sum.couponDiscount))}</span></div>` : ''}
           <div class="price-line"><span>Delivery Charges (Est.)</span><span class="tabular ${sum.shippingFee === 0 ? 'text-green fw-600' : ''}">${sum.shippingFee === 0 ? 'FREE' : esc(fmtMoney(sum.shippingFee))}</span></div>
           ${sum.taxAmount > 0 ? `<div class="price-line"><span>GST (${Number(state.store.taxRate || 0)}%)</span><span class="tabular">${esc(fmtMoney(sum.taxAmount))}</span></div>` : ''}
           <div class="price-total"><span>Total Amount</span><span class="tabular">${esc(fmtMoney(sum.total))}</span></div>
-          ${(sum.mrpSavings + sum.couponDiscount) > 0 ? `<div class="text-xs text-green fw-700">You save ${esc(fmtMoney(sum.mrpSavings + sum.couponDiscount))} on this order!</div>` : ''}
+          ${(sum.mrpSavings + sum.totalDiscount) > 0 ? `<div class="text-xs text-green fw-700">You save ${esc(fmtMoney(sum.mrpSavings + sum.totalDiscount))} on this order!</div>` : ''}
           <button type="button" class="btn btn-orange btn-lg" style="width:100%" id="cart-place-btn-2">Proceed to Checkout</button>
           ${waUrl ? `<a href="${esc(waUrl)}" target="_blank" rel="noopener" class="btn btn-whatsapp" style="width:100%">${icon('chat', 15)} Order on WhatsApp</a>` : ''}
           <p class="text-xs text-muted" style="margin:0">Final shipping adjusts at checkout: ${esc(fmtMoney(state.store.flatShippingFee ?? 99))} Kerala · ${esc(fmtMoney(state.store.outsideKeralaShippingFee ?? 199))} outside Kerala.</p>
@@ -428,7 +441,9 @@ export async function renderCheckout(root, { app }) {
               <input id="ck-coupon-inp" placeholder="Coupon code" value="${esc(sum.couponCode)}" style="flex:1;height:34px;border:1px solid var(--border);border-radius:3px;padding:0 10px;text-transform:uppercase" />
               <button type="button" class="btn btn-sm btn-primary" id="ck-coupon-btn">Apply</button>
             </div>
+            ${(sum.promoHints || []).map(h => `<div class="alert alert-info text-xs" style="margin:0">${esc(h)}</div>`).join('')}
             <div class="price-line"><span>Subtotal (${sum.itemCount})</span><span class="tabular">${esc(fmtMoney(sum.subtotal))}</span></div>
+            ${(sum.appliedPromos || []).map(pr => `<div class="price-line text-green"><span>${esc(pr.title)} <small>(${pr.type === 'bxgy' ? 'BXGY' : 'Bundle'})</small></span><span class="tabular">−${esc(fmtMoney(pr.discount))}</span></div>`).join('')}
             ${sum.couponDiscount > 0 ? `<div class="price-line text-green"><span>Coupon (${esc(sum.couponCode)})</span><span class="tabular">−${esc(fmtMoney(sum.couponDiscount))}</span></div>` : ''}
             <div class="price-line"><span id="ck-ship-label">Shipping (${esc(activeState || 'India')})</span><span id="ck-ship-val" class="tabular ${sum.shippingFee === 0 ? 'text-green fw-600' : ''}">${sum.shippingFee === 0 ? 'FREE' : esc(fmtMoney(sum.shippingFee))}</span></div>
             ${sum.taxAmount > 0 ? `<div class="price-line"><span>GST (${Number(state.store.taxRate || 0)}%)</span><span id="ck-gst-val" class="tabular">${esc(fmtMoney(sum.taxAmount))}</span></div>` : ''}
@@ -621,7 +636,10 @@ export async function renderCheckout(root, { app }) {
           shippingAddress: addr,
           items: orderItems,
           subtotal: finalSum.subtotal,
-          discount: finalSum.couponDiscount,
+          discount: finalSum.totalDiscount,
+          promoDiscount: finalSum.promoDiscount,
+          couponDiscount: finalSum.couponDiscount,
+          appliedPromos: finalSum.appliedPromos,
           couponCode: finalSum.couponCode,
           shippingFee: finalSum.shippingFee,
           taxAmount: finalSum.taxAmount,
@@ -697,7 +715,10 @@ function renderOrderConfirmed(root, order, app) {
       </table>
       <div style="margin-top:14px;display:grid;gap:6px;max-width:320px;margin-left:auto;font-size:13.5px">
         <div class="price-line"><span>Subtotal</span><span class="tabular">${esc(fmtMoney(order.subtotal))}</span></div>
-        ${order.discount > 0 ? `<div class="price-line text-green"><span>Discount</span><span class="tabular">−${esc(fmtMoney(order.discount))}</span></div>` : ''}
+        ${(Array.isArray(order.appliedPromos) ? order.appliedPromos : []).map(pr => `<div class="price-line text-green"><span>${esc(pr.title || pr.type)} <small>(${pr.type === 'bxgy' ? 'BXGY' : 'Bundle'})</small></span><span class="tabular">−${esc(fmtMoney(pr.discount || 0))}</span></div>`).join('')}
+        ${Number(order.couponDiscount || 0) > 0
+          ? `<div class="price-line text-green"><span>Coupon${order.couponCode ? ` (${esc(order.couponCode)})` : ''}</span><span class="tabular">−${esc(fmtMoney(order.couponDiscount))}</span></div>`
+          : (order.discount > 0 && !(order.appliedPromos || []).length ? `<div class="price-line text-green"><span>Discount${order.couponCode ? ` (${esc(order.couponCode)})` : ''}</span><span class="tabular">−${esc(fmtMoney(order.discount))}</span></div>` : '')}
         <div class="price-line"><span>Shipping</span><span class="tabular">${order.shippingFee === 0 ? 'FREE' : esc(fmtMoney(order.shippingFee))}</span></div>
         <div class="price-total"><span>Total</span><span class="tabular">${esc(fmtMoney(order.total))}</span></div>
       </div>

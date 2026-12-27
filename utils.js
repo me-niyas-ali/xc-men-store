@@ -173,6 +173,202 @@ export function computeProductPricing(product, marketing) {
   return { price: base, originalPrice: mrp > base ? mrp : 0, discountPct: pctOff, flashName: '' };
 }
 
+function itemMatchesPromoCodes(item, codes) {
+  const list = (codes || []).map(v => String(v || '').trim().toUpperCase()).filter(Boolean);
+  if (!list.length) return true;
+  const style = String(item?.styleCode || '').trim().toUpperCase();
+  const pid = String(item?.productId || item?.id || '').trim().toUpperCase();
+  return (style && list.includes(style)) || (pid && list.includes(pid));
+}
+
+export function getApplicableProductPromos(product, marketing) {
+  const out = [];
+  (marketing?.bundles || []).forEach(b => {
+    if (!b || b.active === false) return;
+    if (!itemMatchesPromoCodes(product, b.styleCodes)) return;
+    const minQty = Math.max(2, Number(b.minQty || 2));
+    const val = Number(b.discountValue || 0);
+    if (val <= 0) return;
+    const desc = b.discountType === 'flat' ? `Save ₹${val.toFixed(2)}` : `${val}% off`;
+    out.push({ type: 'bundle', title: b.title || `Buy ${minQty}+`, detail: `Buy ${minQty}+ · ${desc}` });
+  });
+  (marketing?.bxgy || []).forEach(r => {
+    if (!r || r.active === false) return;
+    if (!itemMatchesPromoCodes(product, r.styleCodes)) return;
+    const buyQty = Math.max(1, Number(r.buyQty || 1));
+    const getQty = Math.max(1, Number(r.getQty || 1));
+    out.push({ type: 'bxgy', title: r.title || `Buy ${buyQty} Get ${getQty}`, detail: `Buy ${buyQty} Get ${getQty} Free` });
+  });
+  return out;
+}
+
+export function computeCartPromos(cartItems, marketing) {
+  const items = Array.isArray(cartItems) ? cartItems : [];
+  const hints = [];
+
+  // Best Bundle Offer
+  let bestBundle = null;
+  (marketing?.bundles || []).forEach(b => {
+    if (!b || b.active === false) return;
+    const minQty = Math.max(2, Number(b.minQty || 2));
+    const val = Number(b.discountValue || 0);
+    if (val <= 0) return;
+    const matched = items.filter(it => itemMatchesPromoCodes(it, b.styleCodes));
+    const qty = matched.reduce((s, it) => s + Number(it.quantity || 0), 0);
+    if (qty <= 0) return;
+    if (qty < minQty) {
+      const rem = minQty - qty;
+      hints.push(`Add ${rem} more eligible item${rem === 1 ? '' : 's'} to unlock "${b.title || `Buy ${minQty}+`}".`);
+      return;
+    }
+    const eligibleSubtotal = matched.reduce((s, it) => s + Number(it.unitPrice || 0) * Number(it.quantity || 0), 0);
+    const rawDisc = b.discountType === 'flat'
+      ? Math.min(eligibleSubtotal, val)
+      : Math.min(eligibleSubtotal, (eligibleSubtotal * Math.min(100, val)) / 100);
+    const discount = Math.round(Math.max(0, rawDisc) * 100) / 100;
+    if (discount > 0 && (!bestBundle || discount > bestBundle.discount)) {
+      bestBundle = {
+        type: 'bundle',
+        title: b.title || `Bundle (${minQty}+ items)`,
+        discount,
+        itemKeys: new Set(matched.map(it => it.productId))
+      };
+    }
+  });
+
+  // Best Buy X Get Y Offer (cheapest eligible unit(s) free)
+  let bestBxgy = null;
+  (marketing?.bxgy || []).forEach(r => {
+    if (!r || r.active === false) return;
+    const buyQty = Math.max(1, Number(r.buyQty || 1));
+    const getQty = Math.max(1, Number(r.getQty || 1));
+    const groupSize = buyQty + getQty;
+    const matched = items.filter(it => itemMatchesPromoCodes(it, r.styleCodes));
+    const unitPrices = [];
+    matched.forEach(it => {
+      const q = Math.max(0, Number(it.quantity || 0));
+      const p = Math.max(0, Number(it.unitPrice || 0));
+      for (let i = 0; i < q; i++) unitPrices.push(p);
+    });
+    if (!unitPrices.length) return;
+    const freeCount = Math.floor(unitPrices.length / groupSize) * getQty;
+    const rem = unitPrices.length % groupSize;
+    if (rem >= buyQty) {
+      const need = groupSize - rem;
+      hints.push(`Add ${need} more eligible item${need === 1 ? '' : 's'} to get ${getQty} free (${r.title || `Buy ${buyQty} Get ${getQty}`})!`);
+    } else if (freeCount === 0 && rem > 0) {
+      const need = groupSize - rem;
+      hints.push(`Add ${need} more eligible item${need === 1 ? '' : 's'} for "${r.title || `Buy ${buyQty} Get ${getQty}`}".`);
+    }
+    if (freeCount <= 0) return;
+    unitPrices.sort((a, b) => a - b);
+    const discount = Math.round(unitPrices.slice(0, freeCount).reduce((s, p) => s + p, 0) * 100) / 100;
+    if (discount > 0 && (!bestBxgy || discount > bestBxgy.discount)) {
+      bestBxgy = {
+        type: 'bxgy',
+        title: r.title || `Buy ${buyQty} Get ${getQty} Free`,
+        discount,
+        itemKeys: new Set(matched.map(it => it.productId))
+      };
+    }
+  });
+
+  // Apply both if their eligible product sets are disjoint; otherwise apply the larger discount
+  const applied = [];
+  if (bestBundle && bestBxgy) {
+    let overlaps = false;
+    bestBundle.itemKeys.forEach(k => { if (bestBxgy.itemKeys.has(k)) overlaps = true; });
+    if (!overlaps) {
+      applied.push(bestBundle, bestBxgy);
+    } else {
+      applied.push(bestBxgy.discount >= bestBundle.discount ? bestBxgy : bestBundle);
+    }
+  } else if (bestBundle) {
+    applied.push(bestBundle);
+  } else if (bestBxgy) {
+    applied.push(bestBxgy);
+  }
+
+  const appliedPromos = applied.map(({ type, title, discount }) => ({ type, title, discount }));
+  const promoDiscount = Math.round(appliedPromos.reduce((s, p) => s + p.discount, 0) * 100) / 100;
+  return { appliedPromos, promoDiscount, hints: hints.slice(0, 2) };
+}
+
+export const DEFAULT_COLLECTION_CONFIGS = [
+  { key: 'trending', label: 'Trending Now', layout: 'list', visible: true, limit: 8, builtin: true },
+  { key: 'bestsellers', label: 'Bestsellers', layout: 'grid', visible: true, limit: 8, builtin: true },
+  { key: 'newArrivals', label: 'New Arrivals', layout: 'list', visible: true, limit: 8, builtin: true },
+  { key: 'sale', label: 'Sale', layout: 'grid', visible: true, limit: 8, builtin: true },
+  { key: 'featured', label: 'Featured', layout: 'grid', visible: true, limit: 8, builtin: true },
+  { key: 'limitedStock', label: 'Limited Stock', layout: 'list', visible: true, limit: 8, builtin: true }
+];
+
+export function getOrderedCollections(marketing, hpSections = {}) {
+  const builtinKeys = new Set(DEFAULT_COLLECTION_CONFIGS.map(c => c.key));
+  const saved = Array.isArray(marketing?.collectionConfigs) ? marketing.collectionConfigs : [];
+  const out = [];
+  const seen = new Set();
+
+  saved.forEach(raw => {
+    if (!raw || !raw.key || seen.has(raw.key)) return;
+    seen.add(raw.key);
+    const base = DEFAULT_COLLECTION_CONFIGS.find(d => d.key === raw.key);
+    out.push({
+      key: String(raw.key),
+      label: String(raw.label || hpSections?.[raw.key]?.heading || base?.label || raw.key).trim(),
+      layout: raw.layout === 'list' ? 'list' : 'grid',
+      visible: raw.visible !== false,
+      limit: Math.min(24, Math.max(2, Number(raw.limit || hpSections?.[raw.key]?.limit || base?.limit || 8))),
+      builtin: builtinKeys.has(raw.key)
+    });
+  });
+
+  DEFAULT_COLLECTION_CONFIGS.forEach(def => {
+    if (seen.has(def.key)) return;
+    seen.add(def.key);
+    const hpCfg = hpSections?.[def.key];
+    out.push({
+      ...def,
+      label: hpCfg?.heading || def.label,
+      visible: hpCfg ? hpCfg.visible !== false : def.visible,
+      limit: Math.min(24, Math.max(2, Number(hpCfg?.limit || def.limit)))
+    });
+  });
+
+  Object.keys(marketing?.collections || {}).forEach(k => {
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({
+      key: k,
+      label: k.replace(/[-_]+/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase()),
+      layout: 'grid',
+      visible: true,
+      limit: 8,
+      builtin: false
+    });
+  });
+
+  return out;
+}
+
+export function resolveCollectionProducts(key, products, marketing) {
+  const tokens = (marketing?.collections?.[key] || []).map(v => String(v || '').trim().toUpperCase()).filter(Boolean);
+  if (tokens.length) {
+    return products.filter(p =>
+      tokens.includes(String(p.styleCode || '').toUpperCase()) ||
+      tokens.includes(String(p.id || '').toUpperCase())
+    );
+  }
+  const featured = products.filter(p => p.featured);
+  if (key === 'trending') return featured.length ? featured : products;
+  if (key === 'bestsellers') return products;
+  if (key === 'newArrivals') return [...products].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  if (key === 'sale') return products.filter(p => computeProductPricing(p, marketing).discountPct > 0);
+  if (key === 'featured') return featured;
+  if (key === 'limitedStock') return products.filter(p => { const s = totalStockOf(p); return s > 0 && s <= 10; });
+  return [];
+}
+
 const STATE_ALIASES = {
   'pondicherry': 'Puducherry',
   'orissa': 'Odisha',

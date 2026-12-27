@@ -122,7 +122,7 @@ export const DEFAULT_STORE_SETTINGS = {
 export const DEFAULT_HOMEPAGE = {
   announcements: [
     { text: 'Free shipping on orders above ₹1,499.00', active: true },
-    { text: 'Strict 7-day easy returns from delivery date • Unused with tags intact', active: true },
+    { text: 'Easy 7-day returns from delivery date • Unused with tags intact', active: true },
     { text: 'Cash on Delivery & Manual UPI accepted across India', active: true }
   ],
   announcementDurationSec: 4,
@@ -192,7 +192,7 @@ We ship orders across India to serviceable PIN codes.
 • Outside Kerala: 4–7 business days after dispatch.`,
   returns: `{{storeName}} — Return Policy
 
-• Strict {{returnWindowDays}}-day return window from the date of delivery.
+• Easy {{returnWindowDays}}-day returns from the date of delivery.
 • Items must be NEW, UNUSED, unwashed, with all original tags and packaging intact.
 • Requests past {{returnWindowDays}} days from delivery cannot be accepted.`,
   refunds: `{{storeName}} — Refund Policy

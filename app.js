@@ -372,7 +372,7 @@ function openAuthModal({ mode = 'login', onSuccess = null } = {}) {
   const draw = () => {
     openModal({
       title: tab === 'register' ? `Create ${storeName()} Account` : (tab === 'reset' ? 'Reset Password' : `Login to ${storeName()}`),
-      subtitle: 'Orders, wishlist, saved addresses & strict 7-day returns.',
+      subtitle: 'Orders, wishlist, saved addresses & easy 7-day returns.',
       body: `
         <div class="auth-tabs">
           <button type="button" class="auth-tab ${tab === 'login' ? 'active' : ''}" data-atab="login">Login</button>

@@ -345,7 +345,7 @@ export async function renderHome(root, { app }) {
     <!-- Store Info Strip -->
     <section class="trust-strip">
       <div class="trust-item"><div class="trust-ico">${icon('truck', 18)}</div><div><strong>Pan-India Delivery</strong><span>${esc(fmtMoney(store.flatShippingFee ?? 99))} KL · ${esc(fmtMoney(store.outsideKeralaShippingFee ?? 199))} outside</span></div></div>
-      <div class="trust-item"><div class="trust-ico">${icon('return', 18)}</div><div><strong>Strict ${retDays}-Day Returns</strong><span>Unused &amp; tags intact</span></div></div>
+      <div class="trust-item"><div class="trust-ico">${icon('return', 18)}</div><div><strong>Easy ${retDays}-Day Returns</strong><span>Unused &amp; tags intact</span></div></div>
       <div class="trust-item"><div class="trust-ico">${icon('shield', 18)}</div><div><strong>COD &amp; Manual UPI</strong><span>Admin-verified payments</span></div></div>
       <div class="trust-item"><div class="trust-ico">${icon('tag', 18)}</div><div><strong>Free Shipping</strong><span>${freeAt > 0 ? `Above ${esc(fmtMoney(freeAt))}` : 'On all orders'}</span></div></div>
     </section>
@@ -676,7 +676,7 @@ export async function renderProductDetail(root, { app, productId }) {
               ${p.brandName ? `<tr><td>Brand</td><td>${esc(p.brandName)}</td></tr>` : ''}
               ${p.fabric ? `<tr><td>Fabric</td><td>${esc(p.fabric)}</td></tr>` : ''}
               ${p.fit ? `<tr><td>Fit</td><td>${esc(p.fit)}</td></tr>` : ''}
-              <tr><td>Returns</td><td><strong>Strict ${retDays}-day return</strong> from delivery (unused, tags intact)</td></tr>
+              <tr><td>Returns</td><td><strong>Easy ${retDays}-day returns</strong> from delivery (unused, tags intact)</td></tr>
               <tr><td>Payments</td><td>${state.store.codEnabled !== false ? 'COD' : ''}${state.store.codEnabled !== false && state.store.upiEnabled !== false ? ' · ' : ''}${state.store.upiEnabled !== false ? 'Manual UPI' : ''}</td></tr>
             </tbody>
           </table>

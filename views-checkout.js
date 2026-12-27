@@ -416,7 +416,7 @@ export async function renderCheckout(root, { app }) {
               <div class="btn-row mt-3">
                 <button type="button" class="btn btn-orange btn-lg" id="ck-submit-btn">PLACE ORDER · ${esc(fmtMoney(sum.total))}</button>
               </div>
-              <p class="text-xs text-muted mt-2" style="margin-bottom:0">Stock is verified &amp; reserved when our team confirms your order. Strict ${Number(state.store.returnWindowDays ?? 7)}-day return policy (unused, tags intact).</p>
+              <p class="text-xs text-muted mt-2" style="margin-bottom:0">Stock is verified &amp; reserved when our team confirms your order. Easy ${Number(state.store.returnWindowDays ?? 7)}-day returns from delivery (unused, tags intact).</p>
             </div>
           </div>
         </div>
@@ -1099,7 +1099,7 @@ export async function renderAccount(root, { app, queryParams = {} }) {
     const itemOpts = (o.items || []).map((it, idx) => `<option value="${idx}">${esc(it.title || it.productTitle)} (${esc(it.colour)} · ${esc(it.size)})</option>`).join('');
     app.openModal({
       title: `Return / Exchange — #${o.orderNumber || o.id}`,
-      subtitle: `Strict ${retDays}-day policy from delivery date`,
+      subtitle: `Easy ${retDays}-day returns from delivery date`,
       body: `
         <div class="alert alert-amber text-xs">Items must be <strong>new, unused, unwashed, with all original tags &amp; packaging intact</strong>.</div>
         <div class="form-grid">
